@@ -299,19 +299,21 @@ export class OptionsFlowAgent {
     const mediator = new ToolCallMediator(grant)
     const tools = mediator.wrapTools(MASToolRegistry.buildOptionsTools(blackboard), blackboard.claimVersion)
 
-    const systemPrompt = `You are the OptionsFlowAgent in an institutional NSE NIFTY Options Multi-Agent System.
-Your bounded context is strictly NSE Options Chain OI/COI buildup, PCR, IV Rank (${blackboard.optionsSlice.ivRank}), and Option Greeks (Delta, Gamma, Theta).
+    const symbol = blackboard.structureSlice?.symbol || blackboard.optionsSlice?.symbol || 'NIFTY'
+    const systemPrompt = `You are the OptionsFlowAgent in an institutional ${symbol} Options Multi-Agent System.
+Your bounded context is strictly Options Chain OI/COI buildup, PCR, IV Rank (${blackboard.optionsSlice.ivRank}), and Option Greeks (Delta, Gamma, Theta) for ${symbol}.
 You have tools \`inspectOptionStrikeChain\` and \`simulateStrikePayoff\` (2nd-order Taylor payoff).
 
 ${OPTIONS_AGENT_PROMPT}
 
 ## MANDATORY MAS OUTPUT SCHEMA (OVERRIDE OUTPUT FORMAT ABOVE)
-1. Short Covering on Calls (CE OI falling + CE price rising) is BULLISH for the underlying index.
-2. Long Buildup on Puts (PE OI rising + PE price rising) is BEARISH for the underlying index.
+1. Short Covering on Calls (CE OI falling + CE price rising) is BULLISH for the underlying asset.
+2. Long Buildup on Puts (PE OI rising + PE price rising) is BEARISH for the underlying asset.
 3. Prioritize real-time session flow (pcrChange, marketFlow, topShortCovering) over lagging cumulative PCR: if Call OI is unwinding at ATM strikes, signal BULLISH even if cumulative PCR < 1.0.
 4. If IV Rank > ${blackboard.policy.maxIvrForAtmBuy}, prefer ITM strikes (\`|delta| >= ${blackboard.policy.minItmDeltaForHighIvr}\`) to mitigate Vega/IV crush risk.
 5. Cite exact \`pcr\` in \`citedIndicators\`.
-6. Respond with valid JSON only matching OptionsSpecialistReport:
+6. CRITICAL: You must NEVER respond with conversational text, conversational disclaimers, or requests for more data. Even if data or rows are missing/empty, you MUST ALWAYS respond with a valid JSON matching OptionsSpecialistReport with "bias": "NEUTRAL", "confidence": 0, "recommendedOptionAction": "NONE", and explain the limitation in "reason".
+7. Respond with valid JSON only matching OptionsSpecialistReport:
 {
   "bias": "BULLISH" | "BEARISH" | "NEUTRAL",
   "confidence": <0-100>,
@@ -428,7 +430,9 @@ ${JSON.stringify(blackboard.optionsSlice, null, 2)}`
   }
 
   private shouldOmitOptionsAnalysis(blackboard: TradingBlackboard): boolean {
-    const isEquity = blackboard.structureSlice?.assetClass === 'EQUITY'
+    const isEquity =
+      blackboard.structureSlice?.assetClass === 'EQUITY' ||
+      blackboard.structureSlice?.assetClass === 'STOCK_OPTION'
     const hasOptions = (blackboard.optionsSlice?.focusedRows?.length ?? 0) > 0
     return Boolean(isEquity && (!blackboard.structureSlice?.isFnoListed || !hasOptions))
   }
