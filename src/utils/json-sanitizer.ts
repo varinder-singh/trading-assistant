@@ -90,15 +90,73 @@ export function cleanAndSanitizeJson(raw: string): string {
   return cleaned.trim()
 }
 
-export function safeJsonParse<T = any>(raw: string, fallback: T = {} as T, logContext?: string): T {
-  const cleaned = cleanAndSanitizeJson(raw)
-  if (!cleaned) return fallback
-  try {
-    return JSON.parse(cleaned) as T
-  } catch (error) {
-    if (logContext) {
-      console.warn(`[${logContext}] JSON parse error: ${(error as Error).message}. Raw response was:`, raw)
-    }
-    return fallback
+/**
+ * Parses Python-style class/namedtuple constructor syntax:
+ * e.g. MacroSpecialistReport(bias=NEUTRAL, confidence=30, vixRegime=CALM, institutionalFlowAligned=True, ...)
+ */
+export function parsePythonNamedSyntax<T = any>(raw: string): T | null {
+  const trimmed = String(raw || '').trim()
+  const classMatch = trimmed.match(/^[A-Za-z0-9_]+\s*\(([\s\S]*)\)$/)
+  if (!classMatch) return null
+
+  const inner = classMatch[1]
+  const keyMatches: { key: string; startIndex: number; valueStartIndex: number }[] = []
+  const keyRegex = /([A-Za-z0-9_]+)\s*=/g
+  let km: RegExpExecArray | null
+  while ((km = keyRegex.exec(inner)) !== null) {
+    keyMatches.push({ key: km[1], startIndex: km.index, valueStartIndex: km.index + km[0].length })
   }
+  if (keyMatches.length === 0) return null
+
+  const result: Record<string, any> = {}
+  for (let i = 0; i < keyMatches.length; i++) {
+    const cur = keyMatches[i]
+    const next = keyMatches[i + 1]
+    let valStr = next ? inner.substring(cur.valueStartIndex, next.startIndex).trim() : inner.substring(cur.valueStartIndex).trim()
+    if (valStr.endsWith(',')) valStr = valStr.slice(0, -1).trim()
+
+    if (valStr === 'True') {
+      result[cur.key] = true
+    } else if (valStr === 'False') {
+      result[cur.key] = false
+    } else if (valStr === 'None') {
+      result[cur.key] = null
+    } else if (!isNaN(Number(valStr)) && valStr !== '') {
+      result[cur.key] = Number(valStr)
+    } else if (valStr.startsWith('{') || valStr.startsWith('[')) {
+      try {
+        const jsonLike = valStr.replace(/'/g, '"')
+        result[cur.key] = JSON.parse(jsonLike)
+      } catch {
+        result[cur.key] = valStr
+      }
+    } else {
+      result[cur.key] = valStr.replace(/^['"]|['"]$/g, '')
+    }
+  }
+  return result as T
+}
+
+export function safeJsonParse<T = any>(raw: string, fallback: T = {} as T, logContext?: string): T {
+  // 1. Try standard JSON extraction and sanitization
+  const cleaned = cleanAndSanitizeJson(raw)
+  if (cleaned) {
+    try {
+      return JSON.parse(cleaned) as T
+    } catch {
+      // Continue to fallback parsers before logging an error
+    }
+  }
+
+  // 2. Try Python class / namedtuple syntax: AgentReport(key=value, ...)
+  const pythonParsed = parsePythonNamedSyntax<T>(raw)
+  if (pythonParsed && Object.keys(pythonParsed).length > 0) {
+    return pythonParsed
+  }
+
+  // 3. Fallback when totally unparseable
+  if (logContext) {
+    console.warn(`[${logContext}] JSON parse error: Unable to parse response. Raw response was:`, raw)
+  }
+  return fallback
 }

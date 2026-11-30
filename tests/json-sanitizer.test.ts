@@ -136,4 +136,19 @@ describe('JSON Sanitizer & Normalizer', () => {
     const result = safeJsonParse(raw, fallback, 'TestContext')
     expect(result).toBe(fallback)
   })
+
+  it('correctly parses Python-style namedtuple/class constructor output from LLM', () => {
+    const raw = `MacroSpecialistReport(bias=NEUTRAL, confidence=30, vixRegime=CALM, institutionalFlowAligned=True, vetoRecommended=False, citedIndicators={'gtiComposite': 0}, reason=The NIFTY is sideways, and the VIX is calm. The news sentiment is neutral. The GTI composite is neutral (0). Institutional flow is aligned with a neutral bias.)`
+    const parsed = safeJsonParse(raw, {}, 'MacroSentimentAgent')
+    expect(parsed).toEqual({
+      bias: 'NEUTRAL',
+      confidence: 30,
+      vixRegime: 'CALM',
+      institutionalFlowAligned: true,
+      vetoRecommended: false,
+      citedIndicators: { gtiComposite: 0 },
+      reason:
+        'The NIFTY is sideways, and the VIX is calm. The news sentiment is neutral. The GTI composite is neutral (0). Institutional flow is aligned with a neutral bias.',
+    })
+  })
 })

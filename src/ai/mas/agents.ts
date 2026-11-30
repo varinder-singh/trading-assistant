@@ -144,7 +144,8 @@ ${regimePlaybook}
 1. Cite exact ground-truth indicator values in \`citedIndicators\` (\`rsi14\`, \`vwap\`, \`support\`, \`resistance\`).
 2. \`candidateIndexStopLoss\` and \`candidateIndexTargets\` MUST be on the underlying NIFTY INDEX scale (near ${blackboard.structureSlice.tf15m.price}).
 3. Playbook B (\`INSTITUTIONAL_TRAP\`) is ONLY permitted if the directional Reversal Quality Score >= ${blackboard.policy.minTrapReversalScore}/5.
-4. Respond with valid JSON only matching StructureSpecialistReport:
+4. CRITICAL: You must NEVER respond with conversational text, commentary, or natural language disclaimers. Even if timeframes conflict or signals are mixed, you MUST ALWAYS respond with a valid JSON matching StructureSpecialistReport with "bias": "NEUTRAL", "setup": "NONE", and place your explanation inside "reason".
+5. Respond with valid JSON only matching StructureSpecialistReport:
 {
   "activeRegime": "SCALPER" | "TREND",
   "bias": "BULLISH" | "BEARISH" | "NEUTRAL",
@@ -244,7 +245,25 @@ ${JSON.stringify(blackboard.structureSlice, null, 2)}`
 
   private parseReport(raw: string, blackboard: TradingBlackboard): StructureSpecialistReport {
     const spot = resolveSpotPrice(blackboard.structureSlice)
-    const parsed = safeParseAgentJson<Record<string, any>>(raw, 'RegimeAndStructureAgent')
+    const fallbackReport: Record<string, any> = {
+      activeRegime: blackboard.activeAgent,
+      bias: 'NEUTRAL',
+      setup: 'NONE',
+      wavePhase: String(blackboard.structureSlice.tf15m?.wavePhase || 'UNKNOWN'),
+      confidence: 50,
+      structuralSupport: Number(blackboard.structureSlice.tf15m?.support || spot * 0.995),
+      structuralResistance: Number(blackboard.structureSlice.tf15m?.resistance || spot * 1.005),
+      candidateIndexStopLoss: spot * 0.996,
+      candidateIndexTargets: [Number((spot * 1.006).toFixed(2))],
+      citedIndicators: {
+        rsi14: blackboard.structureSlice.tf15m?.rsi || 50,
+        vwap: blackboard.structureSlice.tf15m?.vwap || spot,
+        support: blackboard.structureSlice.tf15m?.support || spot * 0.995,
+        resistance: blackboard.structureSlice.tf15m?.resistance || spot * 1.005,
+      },
+      reason: String(raw || 'Structural analysis completed.').trim(),
+    }
+    const parsed = safeParseAgentJson<Record<string, any>>(raw, 'RegimeAndStructureAgent', fallbackReport)
 
     const bias =
       parsed.bias === 'BULLISH' || parsed.bias === 'BEARISH' || parsed.bias === 'NEUTRAL' ? parsed.bias : 'NEUTRAL'
@@ -264,8 +283,8 @@ ${JSON.stringify(blackboard.structureSlice, null, 2)}`
         Array.isArray(parsed.candidateIndexTargets) && parsed.candidateIndexTargets.length > 0
           ? parsed.candidateIndexTargets.map(Number)
           : [Number((isBear ? spot * 0.994 : spot * 1.006).toFixed(2))],
-      citedIndicators: parsed.citedIndicators,
-      reason: String(parsed.reason || parsed.rationale || 'Structural analysis completed.'),
+      citedIndicators: parsed.citedIndicators || fallbackReport.citedIndicators,
+      reason: String(parsed.reason || parsed.rationale || fallbackReport.reason),
     }
   }
 }
@@ -410,7 +429,19 @@ ${JSON.stringify(blackboard.optionsSlice, null, 2)}`
   }
 
   private parseReport(raw: string, blackboard: TradingBlackboard): OptionsSpecialistReport {
-    const parsed = safeParseAgentJson<Record<string, any>>(raw, 'OptionsFlowAgent')
+    const fallbackReport: Record<string, any> = {
+      bias: 'NEUTRAL',
+      confidence: 50,
+      dominantFlow: blackboard.optionsSlice.marketFlow || 'NEUTRAL',
+      recommendedStrike: blackboard.optionsSlice.atmStrike || null,
+      recommendedOptionAction: 'NONE',
+      ivCrushRisk: 'LOW',
+      thetaDecayRisk: 'LOW',
+      keySignals: [],
+      citedIndicators: { pcr: blackboard.optionsSlice.pcr ?? 1.0 },
+      reason: String(raw || 'Options flow analysis completed.').trim(),
+    }
+    const parsed = safeParseAgentJson<Record<string, any>>(raw, 'OptionsFlowAgent', fallbackReport)
     const bias =
       parsed.bias === 'BULLISH' || parsed.bias === 'BEARISH' || parsed.bias === 'NEUTRAL' ? parsed.bias : 'NEUTRAL'
     const fallbackAction: AIOptionAction = bias === 'BULLISH' ? 'BUY_CE' : bias === 'BEARISH' ? 'BUY_PE' : 'NONE'
@@ -424,8 +455,8 @@ ${JSON.stringify(blackboard.optionsSlice, null, 2)}`
       thetaDecayRisk:
         parsed.thetaDecayRisk === 'HIGH' || parsed.thetaDecayRisk === 'MODERATE' ? parsed.thetaDecayRisk : 'LOW',
       keySignals: Array.isArray(parsed.keySignals) ? parsed.keySignals.map(String) : [],
-      citedIndicators: parsed.citedIndicators,
-      reason: String(parsed.reason || parsed.rationale || 'Options flow analysis completed.'),
+      citedIndicators: parsed.citedIndicators || fallbackReport.citedIndicators,
+      reason: String(parsed.reason || parsed.rationale || fallbackReport.reason),
     }
   }
 
@@ -538,7 +569,11 @@ MANDATORY BENCHMARK ALIGNMENT RULE: Never recommend buying if NIFTY is trending 
 
     const systemPrompt = `You are the MacroSentimentAgent in an institutional NSE Multi-Agent System.
 Your bounded context is India VIX, News Sentiment, and the 5-component Grand Unified Institutional Tracker (GTI).${benchmarkSection}
-Respond with valid JSON only matching MacroSpecialistReport:
+
+## MANDATORY MAS OUTPUT SCHEMA
+1. Cite exact \`gtiComposite\` score in \`citedIndicators\`.
+2. CRITICAL: You must NEVER respond with conversational text, natural language explanations, or Python class syntax. Even when conditions are neutral, quiet, or mixed, you MUST ALWAYS respond with a valid JSON matching MacroSpecialistReport.
+3. Respond with valid JSON only matching MacroSpecialistReport:
 {
   "bias": "BULLISH" | "BEARISH" | "NEUTRAL",
   "confidence": <0-100>,
@@ -624,9 +659,19 @@ ${JSON.stringify(blackboard.macroSlice, null, 2)}`
   }
 
   private parseReport(raw: string, blackboard: TradingBlackboard): MacroSpecialistReport {
-    const parsed = safeParseAgentJson<Record<string, any>>(raw, 'MacroSentimentAgent')
     const vix = blackboard.macroSlice.vix.current
+    const gtiComposite = Number(blackboard.macroSlice.gtiScore?.composite ?? 0)
     const fallbackVixRegime = vix > 22 ? 'EXTREME' : vix > 16 ? 'ELEVATED' : 'CALM'
+    const fallbackReport: Record<string, any> = {
+      bias: 'NEUTRAL',
+      confidence: 50,
+      vixRegime: fallbackVixRegime,
+      institutionalFlowAligned: true,
+      vetoRecommended: false,
+      citedIndicators: { gtiComposite },
+      reason: String(raw || 'Macro assessment completed.').trim(),
+    }
+    const parsed = safeParseAgentJson<Record<string, any>>(raw, 'MacroSentimentAgent', fallbackReport)
     const bias =
       parsed.bias === 'BULLISH' || parsed.bias === 'BEARISH' || parsed.bias === 'NEUTRAL' ? parsed.bias : 'NEUTRAL'
 
@@ -643,8 +688,8 @@ ${JSON.stringify(blackboard.macroSlice, null, 2)}`
           : fallbackVixRegime,
       institutionalFlowAligned,
       vetoRecommended,
-      citedIndicators: parsed.citedIndicators,
-      reason: String(parsed.reason || 'Macro assessment completed.'),
+      citedIndicators: parsed.citedIndicators || { gtiComposite },
+      reason: String(parsed.reason || fallbackReport.reason),
     }
   }
 
