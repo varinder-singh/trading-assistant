@@ -96,6 +96,58 @@ export class GeminiProvider implements LLMProvider {
     }
   }
 
+  private mapSchemaType(type: string): SchemaType {
+    if (type === 'number') return SchemaType.NUMBER
+    if (type === 'boolean') return SchemaType.BOOLEAN
+    return SchemaType.STRING
+  }
+
+  private buildFunctionDeclaration(tool: LLMToolDefinition) {
+    const entries = Object.entries(tool.parameters.properties)
+    if (entries.length === 0) {
+      return { name: tool.name, description: tool.description }
+    }
+    return {
+      name: tool.name,
+      description: tool.description,
+      parameters: {
+        type: SchemaType.OBJECT,
+        properties: Object.fromEntries(
+          entries.map(([key, prop]) => [key, { type: this.mapSchemaType(prop.type), description: prop.description }])
+        ),
+        required: tool.parameters.required ?? [],
+      },
+    }
+  }
+
+  private safeExtractText(response: any): string {
+    try {
+      return typeof response?.text === 'function' ? String(response.text() || '') : ''
+    } catch {
+      return ''
+    }
+  }
+
+  private async synthesizeFinalJson(
+    messages: LLMMessage[],
+    recordedCalls: LLMToolCallRecord[],
+    options?: LLMToolOptions
+  ): Promise<string> {
+    if (recordedCalls.length === 0) {
+      return this.chat(messages, options)
+    }
+
+    const toolSummary = recordedCalls.map((c) => ({ tool: c.toolName, args: c.args, result: c.result }))
+    const synthesisMessages: LLMMessage[] = [
+      ...messages,
+      {
+        role: 'user',
+        content: `Tool calls already executed:\n${JSON.stringify(toolSummary)}\n\nNow output ONLY the final valid RFC 8259 JSON response matching the required schema.`,
+      },
+    ]
+    return this.chat(synthesisMessages, options)
+  }
+
   public async chatWithTools(
     messages: LLMMessage[],
     tools: LLMToolDefinition[],
@@ -103,11 +155,11 @@ export class GeminiProvider implements LLMProvider {
   ): Promise<LLMChatWithToolsResult> {
     if (tools.length === 0) {
       const text = await this.chat(messages, options)
-      const inputChars = messages.reduce((sum, m) => sum + m.content.length, 0)
+      const inputTokens = messages.reduce((sum, m) => sum + estimateTokens(m.content), 0)
       return {
         text,
         toolCalls: [],
-        estimatedInputTokens: estimateTokens(String(inputChars)),
+        estimatedInputTokens: inputTokens,
         estimatedOutputTokens: estimateTokens(text),
         stepsUsed: 1,
       }
@@ -118,35 +170,16 @@ export class GeminiProvider implements LLMProvider {
     const systemMessage = messages.find((m) => m.role === 'system')
     const userMessages = messages.filter((m) => m.role !== 'system')
     const maxRoundtrips = options?.maxToolRoundtrips ?? 2
-
-    const functionDeclarations = tools.map((tool) => ({
-      name: tool.name,
-      description: tool.description,
-      parameters: {
-        type: SchemaType.OBJECT,
-        properties: Object.fromEntries(
-          Object.entries(tool.parameters.properties).map(([key, prop]) => [
-            key,
-            {
-              type:
-                prop.type === 'number'
-                  ? SchemaType.NUMBER
-                  : prop.type === 'boolean'
-                    ? SchemaType.BOOLEAN
-                    : SchemaType.STRING,
-              description: prop.description,
-            },
-          ])
-        ),
-        required: tool.parameters.required ?? [],
-      },
-    }))
+    const lastMessage = userMessages[userMessages.length - 1]
+    if (!lastMessage) {
+      throw new Error('No user message provided for Gemini chatWithTools')
+    }
 
     const model = client.getGenerativeModel({
       model: modelName,
       ...(systemMessage ? { systemInstruction: systemMessage.content } : {}),
       safetySettings: this.buildSafetySettings(),
-      tools: [{ functionDeclarations: functionDeclarations as any }],
+      tools: [{ functionDeclarations: tools.map((t) => this.buildFunctionDeclaration(t)) as any }],
     })
 
     const chatSession = model.startChat({
@@ -154,46 +187,121 @@ export class GeminiProvider implements LLMProvider {
         role: m.role === 'assistant' ? 'model' : 'user',
         parts: [{ text: m.content }],
       })),
-      generationConfig: {
-        temperature: options?.temperature ?? 0.2,
-      },
+      generationConfig: { temperature: options?.temperature ?? 0.2 },
     })
-
-    const lastMessage = userMessages[userMessages.length - 1]
-    if (!lastMessage) {
-      throw new Error('No user message provided for Gemini chatWithTools')
-    }
 
     const initialResult = await chatSession.sendMessage(lastMessage.content)
     const initialInputTokens = messages.reduce((sum, m) => sum + estimateTokens(m.content), 0)
 
-    return this.resolveToolLoop(chatSession, initialResult.response, tools, 0, maxRoundtrips, [], initialInputTokens, 0)
+    return this.resolveToolLoop({
+      chatSession,
+      response: initialResult.response,
+      messages,
+      tools,
+      options,
+      currentRound: 0,
+      maxRoundtrips,
+      recordedCalls: [],
+      inputTokens: initialInputTokens,
+      outputTokens: 0,
+    })
   }
 
-  private async resolveToolLoop(
-    chatSession: any,
-    response: any,
-    tools: LLMToolDefinition[],
-    currentRound: number,
-    maxRoundtrips: number,
-    recordedCalls: LLMToolCallRecord[],
-    inputTokens: number,
+  private async resolveToolLoop(params: {
+    chatSession: any
+    response: any
+    messages: LLMMessage[]
+    tools: LLMToolDefinition[]
+    options: LLMToolOptions | undefined
+    currentRound: number
+    maxRoundtrips: number
+    recordedCalls: LLMToolCallRecord[]
+    inputTokens: number
     outputTokens: number
-  ): Promise<LLMChatWithToolsResult> {
+  }): Promise<LLMChatWithToolsResult> {
+    const {
+      chatSession,
+      response,
+      messages,
+      tools,
+      options,
+      currentRound,
+      maxRoundtrips,
+      recordedCalls,
+      inputTokens,
+      outputTokens,
+    } = params
+
     const functionCalls = typeof response.functionCalls === 'function' ? response.functionCalls() : undefined
     if (!functionCalls || functionCalls.length === 0 || currentRound >= maxRoundtrips) {
-      const text = response.text()
+      return this.finalizeToolResponse({
+        response,
+        functionCalls,
+        messages,
+        options,
+        currentRound,
+        recordedCalls,
+        inputTokens,
+        outputTokens,
+      })
+    }
+
+    const executedBatch = await this.executeToolBatch(functionCalls, tools)
+    const nextResult = await chatSession.sendMessage(executedBatch.map((b) => b.part))
+    const batchTokens = executedBatch.reduce((sum, b) => sum + estimateTokens(JSON.stringify(b.record.result)), 0)
+
+    return this.resolveToolLoop({
+      ...params,
+      response: nextResult.response,
+      currentRound: currentRound + 1,
+      recordedCalls: [...recordedCalls, ...executedBatch.map((b) => b.record)],
+      inputTokens: inputTokens + batchTokens,
+    })
+  }
+
+  private async finalizeToolResponse(params: {
+    response: any
+    functionCalls: any[] | undefined
+    messages: LLMMessage[]
+    options: LLMToolOptions | undefined
+    currentRound: number
+    recordedCalls: LLMToolCallRecord[]
+    inputTokens: number
+    outputTokens: number
+  }): Promise<LLMChatWithToolsResult> {
+    const { response, functionCalls, messages, options, currentRound, recordedCalls, inputTokens, outputTokens } =
+      params
+    const rawText = this.safeExtractText(response)
+    if (rawText.trim().length > 0) {
       return {
-        text,
+        text: rawText,
         toolCalls: recordedCalls,
         estimatedInputTokens: inputTokens,
-        estimatedOutputTokens: outputTokens + estimateTokens(text),
+        estimatedOutputTokens: outputTokens + estimateTokens(rawText),
         stepsUsed: currentRound + 1,
       }
     }
 
-    const executedBatch = await Promise.all(
-      functionCalls.map(async (call: { name: string; args: Record<string, unknown> }) => {
+    const finishReason = response?.candidates?.[0]?.finishReason ?? 'UNKNOWN'
+    console.warn(
+      `[Gemini] Empty text after ${currentRound} tool round(s) (pendingCalls=${functionCalls?.length ?? 0}, finishReason=${finishReason}); synthesizing final JSON without tools.`
+    )
+    const synthesized = await this.synthesizeFinalJson(messages, recordedCalls, options)
+    return {
+      text: synthesized,
+      toolCalls: recordedCalls,
+      estimatedInputTokens: inputTokens,
+      estimatedOutputTokens: outputTokens + estimateTokens(synthesized),
+      stepsUsed: currentRound + 2,
+    }
+  }
+
+  private async executeToolBatch(
+    functionCalls: { name: string; args: Record<string, unknown> }[],
+    tools: LLMToolDefinition[]
+  ) {
+    return Promise.all(
+      functionCalls.map(async (call) => {
         const startMs = Date.now()
         const matchingTool = tools.find((t) => t.name === call.name)
         const result = matchingTool
@@ -215,20 +323,6 @@ export class GeminiProvider implements LLMProvider {
           },
         }
       })
-    )
-
-    const nextResult = await chatSession.sendMessage(executedBatch.map((b) => b.part))
-    const batchTokens = executedBatch.reduce((sum, b) => sum + estimateTokens(JSON.stringify(b.record.result)), 0)
-
-    return this.resolveToolLoop(
-      chatSession,
-      nextResult.response,
-      tools,
-      currentRound + 1,
-      maxRoundtrips,
-      [...recordedCalls, ...executedBatch.map((b) => b.record)],
-      inputTokens + batchTokens,
-      outputTokens
     )
   }
 }

@@ -151,4 +151,24 @@ describe('JSON Sanitizer & Normalizer', () => {
         'The NIFTY is sideways, and the VIX is calm. The news sentiment is neutral. The GTI composite is neutral (0). Institutional flow is aligned with a neutral bias.',
     })
   })
+
+  it('converts unquoted Python booleans and None inside JSON while preserving them inside strings', () => {
+    const raw = `{"verdict": "HARD_VETO", "preMortemFailureScenario": "True breakout or None found", "counterEvidence": ["15m RSI (71.54) > 65"], "flowContradictionDetected": True, "isApproved": False, "override": None, "recommendedConfidenceAdjustment": -40}`
+    const parsed = safeJsonParse(raw, {}, 'AdversarialCriticAgent')
+    expect(parsed).toEqual({
+      verdict: 'HARD_VETO',
+      preMortemFailureScenario: 'True breakout or None found',
+      counterEvidence: ['15m RSI (71.54) > 65'],
+      flowContradictionDetected: true,
+      isApproved: false,
+      override: null,
+      recommendedConfidenceAdjustment: -40,
+    })
+  })
+
+  it('returns fallback cleanly on empty or whitespace response', () => {
+    const fallback = { bias: 'NEUTRAL' }
+    expect(safeJsonParse('', fallback, 'MacroSentimentAgent')).toBe(fallback)
+    expect(safeJsonParse('   \n  ', fallback, 'AdversarialCriticAgent')).toBe(fallback)
+  })
 })

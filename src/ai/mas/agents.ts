@@ -743,7 +743,7 @@ CRITICAL OPTIONS FLOW & SHORT SQUEEZE RULES:
    - If stock is Bullish or attempting a breakout, but 15m RSI is overbought (> 65) or 5m RSI > 75, flag SEVERE EXTENSION / OVERBOUGHT. Issue HARD_VETO.
    - If stock setup opposes the benchmark NIFTY trend (e.g. shorting stock while NIFTY is Bullish), issue HARD_VETO due to broad market headwind.
 
-Respond with valid JSON only matching AdversarialCriticReport:
+CRITICAL: You must NEVER respond with conversational text, Python booleans (True/False/None), or Python class syntax. Always use lowercase JSON booleans (true/false) and respond with valid RFC 8259 JSON only matching AdversarialCriticReport:
 {
   "verdict": "APPROVE" | "CHALLENGE_REDUCE_SIZE" | "HARD_VETO",
   "preMortemFailureScenario": "<1-2 sentences describing the primary trap/failure risk>",
@@ -837,9 +837,11 @@ ${blackboard.memoryContextTagged.value}`
   private parseReport(raw: string, blackboard: TradingBlackboard): AdversarialCriticReport {
     const parsed = safeParseAgentJson<Record<string, any>>(raw, 'AdversarialCriticAgent')
 
-    const fallbackVerdict: AdversarialCriticReport['verdict'] = blackboard.conflictMatrix?.hasDirectConflict
-      ? 'CHALLENGE_REDUCE_SIZE'
-      : 'APPROVE'
+    const fallbackVerdict: AdversarialCriticReport['verdict'] = blackboard.preFlightGates?.isBlocked
+      ? 'HARD_VETO'
+      : blackboard.conflictMatrix?.hasDirectConflict
+        ? 'CHALLENGE_REDUCE_SIZE'
+        : 'APPROVE'
 
     const verdict =
       parsed.verdict === 'HARD_VETO' || parsed.verdict === 'CHALLENGE_REDUCE_SIZE' || parsed.verdict === 'APPROVE'
