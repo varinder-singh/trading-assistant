@@ -183,7 +183,8 @@ export class MASToolRegistry {
 
           return {
             marketId: activeMarket.id,
-            currentIstTime: istTimeStr || `${Math.floor(currentMinutesFromMidnight / 60)}:${currentMinutesFromMidnight % 60}`,
+            currentIstTime:
+              istTimeStr || `${Math.floor(currentMinutesFromMidnight / 60)}:${currentMinutesFromMidnight % 60}`,
             timeToSquareOffMins,
             isClosingRunwayRisk,
             recommendation,
@@ -206,30 +207,44 @@ export class MASToolRegistry {
           const tf15m = blackboard.structureSlice.tf15m
           const macro = blackboard.macroSlice
 
-          // Relative momentum proxy using VWAP position and RSI
           const isStockAboveVwap = tf15m.price > tf15m.vwap
-          const isBenchmarkBullish = (macro.gtiScore?.composite ?? 0) >= 0 || macro.vix.current < 16
+          const benchmarkTrend = (macro.benchmark?.trend15m || '').toUpperCase()
+          const gtiComposite = macro.gtiScore?.composite ?? 0
+          const hasExplicitBenchmark = Boolean(macro.benchmark?.trend15m)
 
-          let sectorAlignment: 'ALIGNED' | 'DIVERGENT' | 'NEUTRAL' = 'NEUTRAL'
-          let recommendation: 'ALIGNED' | 'CAUTION_DIVERGENT' | 'VETO_COUNTER_TREND' = 'ALIGNED'
-          let note = 'Normal market beta.'
+          const isBenchmarkBullish = hasExplicitBenchmark ? benchmarkTrend.includes('BULL') : gtiComposite > 0.3
+          const isBenchmarkBearish = hasExplicitBenchmark ? benchmarkTrend.includes('BEAR') : gtiComposite < -0.3
 
-          if (isStockAboveVwap && !isBenchmarkBullish) {
-            sectorAlignment = 'DIVERGENT'
-            recommendation = 'CAUTION_DIVERGENT'
-            note = `${sym} shows positive relative strength despite weak benchmark. Sizing reduction recommended.`
-          } else if (!isStockAboveVwap && isBenchmarkBullish) {
-            sectorAlignment = 'DIVERGENT'
-            recommendation = 'VETO_COUNTER_TREND'
-            note = `${sym} is lagging below VWAP while broad market is risk-on. Shorting into market strength has low expectancy.`
-          }
+          const isBullishAgainstBearBenchmark = isStockAboveVwap && isBenchmarkBearish
+          const isBearishAgainstBullBenchmark = !isStockAboveVwap && isBenchmarkBullish
+
+          const sectorAlignment: 'ALIGNED' | 'DIVERGENT' | 'NEUTRAL' =
+            isBullishAgainstBearBenchmark || isBearishAgainstBullBenchmark
+              ? 'DIVERGENT'
+              : (isStockAboveVwap && isBenchmarkBullish) || (!isStockAboveVwap && isBenchmarkBearish)
+                ? 'ALIGNED'
+                : 'NEUTRAL'
+
+          const recommendation: 'ALIGNED' | 'CAUTION_DIVERGENT' | 'VETO_COUNTER_TREND' = isBearishAgainstBullBenchmark
+            ? 'VETO_COUNTER_TREND'
+            : isBullishAgainstBearBenchmark
+              ? 'CAUTION_DIVERGENT'
+              : 'ALIGNED'
+
+          const note = isBearishAgainstBullBenchmark
+            ? `${sym} is lagging below VWAP while broad market is risk-on. Shorting into market strength has low expectancy.`
+            : isBullishAgainstBearBenchmark
+              ? `${sym} shows positive relative strength despite weak benchmark. Sizing reduction recommended.`
+              : `Benchmark is ${benchmarkTrend || 'NEUTRAL'}; no counter-trend conflict for ${sym}.`
 
           return {
             symbol: sym,
             sectorAlignment,
             recommendation,
+            benchmarkTrend:
+              benchmarkTrend || (isBenchmarkBullish ? 'BULLISH' : isBenchmarkBearish ? 'BEARISH' : 'SIDEWAYS'),
             benchmarkVix: macro.vix.current,
-            benchmarkGti: macro.gtiScore?.composite ?? 0,
+            benchmarkGti: gtiComposite,
             priceVsVwap: isStockAboveVwap ? 'ABOVE' : 'BELOW',
             rsi14: tf15m.rsi14,
             note,
@@ -357,7 +372,7 @@ export class MASToolRegistry {
           // Spike check: if option LTP is high relative to ATM or index surged abruptly (>0.15% in 1m)
           const isHyperExtended = Math.abs(tickSurgePct) > 0.15 || (row && row.iv > 35)
           const currentLtp = row ? row.ltp : 50
-          const suggestedLimitPrice = Number((currentLtp * 0.90).toFixed(2)) // 10% pullback entry queue
+          const suggestedLimitPrice = Number((currentLtp * 0.9).toFixed(2)) // 10% pullback entry queue
 
           return {
             strike,
@@ -404,7 +419,7 @@ export class MASToolRegistry {
 
           // Find ATM or Near-ITM alternative with safe Delta (0.45 - 0.58)
           const safeAlternative = blackboard.rawOptionRows.find(
-            (r) => r.type === optionType && Math.abs(r.delta) >= 0.45 && Math.abs(r.delta) <= 0.60
+            (r) => r.type === optionType && Math.abs(r.delta) >= 0.45 && Math.abs(r.delta) <= 0.6
           )
 
           return {

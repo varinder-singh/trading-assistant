@@ -123,4 +123,32 @@ describe('GeminiProvider.chatWithTools', () => {
     expect(result.toolCalls).toHaveLength(0)
     expect(JSON.parse(result.text)).toEqual({ verdict: 'HARD_VETO', flowContradictionDetected: true })
   })
+
+  it('synthesizes final JSON without tools when tool-mode model returns conversational prose instead of JSON', async () => {
+    const sendMessageWithTools = vi.fn().mockResolvedValue({
+      response: {
+        functionCalls: () => undefined,
+        candidates: [{ finishReason: 'STOP' }],
+        text: () =>
+          'I need more information to perform the adversarial pre-mortem. Please provide optionType and strike.',
+      },
+    })
+
+    const sendMessageJsonOnly = vi.fn().mockResolvedValue({
+      response: {
+        text: () => '{"verdict":"APPROVE","flowContradictionDetected":false}',
+      },
+    })
+
+    const getGenerativeModel = vi.fn((params: any) =>
+      params.tools
+        ? { startChat: vi.fn().mockReturnValue({ sendMessage: sendMessageWithTools }) }
+        : { startChat: vi.fn().mockReturnValue({ sendMessage: sendMessageJsonOnly }) }
+    )
+
+    const provider = new GeminiProvider({ getGenerativeModel } as any)
+    const result = await provider.chatWithTools(BASE_MESSAGES, [ZERO_ARG_TOOL])
+
+    expect(JSON.parse(result.text)).toEqual({ verdict: 'APPROVE', flowContradictionDetected: false })
+  })
 })

@@ -259,6 +259,12 @@ export class GeminiProvider implements LLMProvider {
     })
   }
 
+  private hasJsonObject(text: string): boolean {
+    const firstBrace = text.indexOf('{')
+    const lastBrace = text.lastIndexOf('}')
+    return firstBrace !== -1 && lastBrace > firstBrace
+  }
+
   private async finalizeToolResponse(params: {
     response: any
     functionCalls: any[] | undefined
@@ -272,7 +278,7 @@ export class GeminiProvider implements LLMProvider {
     const { response, functionCalls, messages, options, currentRound, recordedCalls, inputTokens, outputTokens } =
       params
     const rawText = this.safeExtractText(response)
-    if (rawText.trim().length > 0) {
+    if (rawText.trim().length > 0 && this.hasJsonObject(rawText)) {
       return {
         text: rawText,
         toolCalls: recordedCalls,
@@ -283,8 +289,9 @@ export class GeminiProvider implements LLMProvider {
     }
 
     const finishReason = response?.candidates?.[0]?.finishReason ?? 'UNKNOWN'
+    const reasonLabel = rawText.trim().length === 0 ? 'Empty text' : 'Non-JSON conversational text'
     console.warn(
-      `[Gemini] Empty text after ${currentRound} tool round(s) (pendingCalls=${functionCalls?.length ?? 0}, finishReason=${finishReason}); synthesizing final JSON without tools.`
+      `[Gemini] ${reasonLabel} after ${currentRound} tool round(s) (pendingCalls=${functionCalls?.length ?? 0}, finishReason=${finishReason}); synthesizing final JSON without tools.`
     )
     const synthesized = await this.synthesizeFinalJson(messages, recordedCalls, options)
     return {

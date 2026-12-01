@@ -169,18 +169,12 @@ export class UserRepository {
         ...(preferences.stockOptionPreference !== undefined
           ? { stockOptionPreference: preferences.stockOptionPreference }
           : {}),
-        ...(preferences.equityHoldingMode !== undefined
-          ? { equityHoldingMode: preferences.equityHoldingMode }
-          : {}),
+        ...(preferences.equityHoldingMode !== undefined ? { equityHoldingMode: preferences.equityHoldingMode } : {}),
         ...(preferences.equityRiskPerTrade !== undefined
           ? { equityRiskPerTrade: preferences.equityRiskPerTrade.toString() }
           : {}),
-        ...(preferences.maxActivePositions !== undefined
-          ? { maxActivePositions: preferences.maxActivePositions }
-          : {}),
-        ...(preferences.maxIndexPositions !== undefined
-          ? { maxIndexPositions: preferences.maxIndexPositions }
-          : {}),
+        ...(preferences.maxActivePositions !== undefined ? { maxActivePositions: preferences.maxActivePositions } : {}),
+        ...(preferences.maxIndexPositions !== undefined ? { maxIndexPositions: preferences.maxIndexPositions } : {}),
         ...(preferences.maxDailyTrades !== undefined ? { maxDailyTrades: preferences.maxDailyTrades } : {}),
         ...(preferences.enablePullbackEntry !== undefined
           ? { enablePullbackEntry: preferences.enablePullbackEntry }
@@ -192,7 +186,7 @@ export class UserRepository {
       .execute()
   }
 
-  public async getActiveWatchingUsers() {
+  public async getActiveWatchingUsers(brokerName: string = 'zerodha') {
     return this.db
       .selectFrom('profiles')
       .innerJoin('brokerAccounts', 'brokerAccounts.userId', 'profiles.id')
@@ -204,6 +198,7 @@ export class UserRepository {
         'brokerAccounts.accessToken',
         'brokerAccounts.apiKey',
       ])
+      .where('brokerAccounts.brokerName', '=', brokerName)
       .where('brokerAccounts.isActive', '=', true)
       .where('profiles.watchedSymbol', 'is not', null)
       .execute()

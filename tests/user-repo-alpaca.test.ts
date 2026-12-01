@@ -140,4 +140,23 @@ describe('UserRepository Alpaca & US Market Profile Isolation', () => {
     const afterDelete = await userRepo.getAlpacaCredentials('user_alpaca_1')
     expect(afterDelete).toBeNull()
   })
+
+  it('filters getActiveWatchingUsers by zerodha broker so Alpaca rows are not passed to Kite decryptSecret', async () => {
+    const whereCalls: [string, string, unknown][] = []
+    const queryChain = {
+      innerJoin: vi.fn().mockReturnThis(),
+      select: vi.fn().mockReturnThis(),
+      where: vi.fn((col: string, op: string, val: unknown) => {
+        whereCalls.push([col, op, val])
+        return queryChain
+      }),
+      execute: vi.fn().mockResolvedValue([]),
+    }
+    const mockDb: any = { selectFrom: vi.fn().mockReturnValue(queryChain) }
+    const userRepo = new UserRepository(mockDb)
+
+    await userRepo.getActiveWatchingUsers()
+
+    expect(whereCalls).toContainEqual(['brokerAccounts.brokerName', '=', 'zerodha'])
+  })
 })

@@ -109,23 +109,46 @@ export class BlackboardContextScoper {
     const isEquity = assetClass === 'EQUITY' || assetClass === 'STOCK_OPTION'
     const benchmarkTrend = String(input?.benchmark?.trend15m || input?.niftyContext?.trend || '').toUpperCase()
 
-    return { zScore15m, rsi15m, gtiConf, gtiComposite, revBull, revBear, rsi5m, isWave5, assetClass, isEquity, benchmarkTrend }
+    return {
+      zScore15m,
+      rsi15m,
+      gtiConf,
+      gtiComposite,
+      revBull,
+      revBear,
+      rsi5m,
+      isWave5,
+      assetClass,
+      isEquity,
+      benchmarkTrend,
+    }
   }
 
   private evaluateGatePermissions(metrics: ReturnType<typeof this.extractGateMetrics>) {
     const gtiBlocksCe = metrics.gtiConf > 30 && metrics.gtiComposite < -this.policy.gtiSevereOppositionThreshold
     const gtiBlocksPe = metrics.gtiConf > 30 && metrics.gtiComposite > this.policy.gtiSevereOppositionThreshold
 
-    // Equity-specific deterministic gates: Benchmark Trend Alignment & RSI Exhaustion
+    // Equity-specific deterministic gates: Benchmark Trend Alignment & Extreme RSI Exhaustion
+    // Allow healthy volume-surge breakouts (15m RSI 25-75); hard-block only extreme exhaustion (< 25 / > 75)
     const benchmarkBlocksPe = metrics.isEquity && metrics.benchmarkTrend.includes('BULL')
     const benchmarkBlocksCe = metrics.isEquity && metrics.benchmarkTrend.includes('BEAR')
-    const rsiExhaustionBlocksPe = metrics.isEquity && metrics.rsi15m < 35
-    const rsiExhaustionBlocksCe = metrics.isEquity && metrics.rsi15m > 65
-    const rsi5mBlowoffCe = metrics.isEquity && metrics.rsi5m > 75
-    const rsi5mBlowoffPe = metrics.isEquity && metrics.rsi5m < 25
+    const rsiExhaustionBlocksPe = metrics.isEquity && metrics.rsi15m < 25
+    const rsiExhaustionBlocksCe = metrics.isEquity && metrics.rsi15m > 75
+    const rsi5mBlowoffCe = metrics.isEquity && metrics.rsi5m > 80
+    const rsi5mBlowoffPe = metrics.isEquity && metrics.rsi5m < 20
 
-    const scalperAllowsCe = !gtiBlocksCe && !benchmarkBlocksCe && !rsiExhaustionBlocksCe && !rsi5mBlowoffCe && metrics.zScore15m <= this.policy.maxScalperVwapZScore
-    const scalperAllowsPe = !gtiBlocksPe && !benchmarkBlocksPe && !rsiExhaustionBlocksPe && !rsi5mBlowoffPe && metrics.zScore15m >= -this.policy.maxScalperVwapZScore
+    const scalperAllowsCe =
+      !gtiBlocksCe &&
+      !benchmarkBlocksCe &&
+      !rsiExhaustionBlocksCe &&
+      !rsi5mBlowoffCe &&
+      metrics.zScore15m <= this.policy.maxScalperVwapZScore
+    const scalperAllowsPe =
+      !gtiBlocksPe &&
+      !benchmarkBlocksPe &&
+      !rsiExhaustionBlocksPe &&
+      !rsi5mBlowoffPe &&
+      metrics.zScore15m >= -this.policy.maxScalperVwapZScore
 
     const trendBlowoffCe =
       (metrics.zScore15m > this.policy.maxTrendBlowoffVwapZScore && metrics.rsi15m > 80) ||
@@ -141,9 +164,15 @@ export class BlackboardContextScoper {
     const trendAllowsCe = !gtiBlocksCe && !benchmarkBlocksCe && !rsiExhaustionBlocksCe && !trendBlowoffCe
     const trendAllowsPe = !gtiBlocksPe && !benchmarkBlocksPe && !rsiExhaustionBlocksPe && !trendBlowoffPe
     const trapAllowsCe =
-      !benchmarkBlocksCe && !rsiExhaustionBlocksCe && metrics.revBull >= this.policy.minTrapReversalScore && metrics.zScore15m <= this.policy.maxScalperVwapZScore
+      !benchmarkBlocksCe &&
+      !rsiExhaustionBlocksCe &&
+      metrics.revBull >= this.policy.minTrapReversalScore &&
+      metrics.zScore15m <= this.policy.maxScalperVwapZScore
     const trapAllowsPe =
-      !benchmarkBlocksPe && !rsiExhaustionBlocksPe && metrics.revBear >= this.policy.minTrapReversalScore && metrics.zScore15m >= -this.policy.maxScalperVwapZScore
+      !benchmarkBlocksPe &&
+      !rsiExhaustionBlocksPe &&
+      metrics.revBear >= this.policy.minTrapReversalScore &&
+      metrics.zScore15m >= -this.policy.maxScalperVwapZScore
 
     return {
       gtiBlocksCe,
@@ -168,10 +197,22 @@ export class BlackboardContextScoper {
     perm: ReturnType<typeof this.evaluateGatePermissions>
   ): readonly string[] {
     return Object.freeze([
-      ...(perm.benchmarkBlocksPe ? [`Benchmark index (NIFTY) is ${metrics.benchmarkTrend}; shorting single stocks against broad index trend is blocked.`] : []),
-      ...(perm.benchmarkBlocksCe ? [`Benchmark index (NIFTY) is ${metrics.benchmarkTrend}; buying single stocks against broad index fall is blocked.`] : []),
-      ...(perm.rsiExhaustionBlocksPe ? [`15m RSI (${metrics.rsi15m.toFixed(1)}) < 35: downward momentum exhausted, chasing short/Put is blocked.`] : []),
-      ...(perm.rsiExhaustionBlocksCe ? [`15m RSI (${metrics.rsi15m.toFixed(1)}) > 65: upward momentum overextended, chasing long/Call is blocked.`] : []),
+      ...(perm.benchmarkBlocksPe
+        ? [
+            `Benchmark index (NIFTY) is ${metrics.benchmarkTrend}; shorting single stocks against broad index trend is blocked.`,
+          ]
+        : []),
+      ...(perm.benchmarkBlocksCe
+        ? [
+            `Benchmark index (NIFTY) is ${metrics.benchmarkTrend}; buying single stocks against broad index fall is blocked.`,
+          ]
+        : []),
+      ...(perm.rsiExhaustionBlocksPe
+        ? [`15m RSI (${metrics.rsi15m.toFixed(1)}) < 25: downward momentum exhausted, chasing short/Put is blocked.`]
+        : []),
+      ...(perm.rsiExhaustionBlocksCe
+        ? [`15m RSI (${metrics.rsi15m.toFixed(1)}) > 75: upward momentum overextended, chasing long/Call is blocked.`]
+        : []),
       ...(perm.gtiBlocksCe ? [`GTI composite (${metrics.gtiComposite.toFixed(2)}) severely opposes BUY_CE`] : []),
       ...(perm.gtiBlocksPe ? [`GTI composite (${metrics.gtiComposite.toFixed(2)}) severely opposes BUY_PE`] : []),
       ...(perm.trendBlowoffCe && !perm.gtiBlocksCe
@@ -342,12 +383,16 @@ export class BlackboardContextScoper {
 
   public buildMacroSlice(input: any): MacroBlackboardSlice {
     const istTime = input?.time || new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false })
-    const benchmark = input?.benchmark || (input?.niftyContext ? {
-      symbol: 'NIFTY',
-      trend15m: String(input.niftyContext.trend || 'SIDEWAYS'),
-      rsi15m: Number(input.niftyContext.rsi || 50),
-      relativeStrength: input.relativeStrengthVsNifty,
-    } : undefined)
+    const benchmark =
+      input?.benchmark ||
+      (input?.niftyContext
+        ? {
+            symbol: 'NIFTY',
+            trend15m: String(input.niftyContext.trend || 'SIDEWAYS'),
+            rsi15m: Number(input.niftyContext.rsi || 50),
+            relativeStrength: input.relativeStrengthVsNifty,
+          }
+        : undefined)
 
     return Object.freeze({
       symbol: String(input?.symbol || 'NIFTY'),
@@ -392,6 +437,8 @@ export class BlackboardContextScoper {
         : []),
     ]
 
+    const isOptionsNonVoting = optionsEnvelope?.handoff.claim.dominantFlow === 'EQUITY_CASH_ONLY'
+
     const entries = [
       structureEnvelope
         ? {
@@ -401,7 +448,7 @@ export class BlackboardContextScoper {
             weight: verifier.getPeerCredenceWeight('RegimeAndStructureAgent'),
           }
         : null,
-      optionsEnvelope
+      optionsEnvelope && !isOptionsNonVoting
         ? {
             name: 'OptionsFlowAgent',
             bias: optionsEnvelope.handoff.claim.bias,
@@ -450,12 +497,15 @@ export class BlackboardContextScoper {
         ? entries.reduce((best, curr) => (curr.conf * curr.weight > best.conf * best.weight ? curr : best))
         : { name: 'None' }
 
+    const directionalEntries = entries.filter((e) => e.bias === 'BULLISH' || e.bias === 'BEARISH')
     const unanimousDirection =
-      entries.length >= 2 && entries.every((e) => e.bias === 'BULLISH')
-        ? 'BULLISH'
-        : entries.length >= 2 && entries.every((e) => e.bias === 'BEARISH')
-          ? 'BEARISH'
-          : 'NONE'
+      directionalEntries.length > 0 && !hasDirectConflict && !macroEnvelope?.handoff.claim.vetoRecommended
+        ? directionalEntries.every((e) => e.bias === 'BULLISH')
+          ? 'BULLISH'
+          : directionalEntries.every((e) => e.bias === 'BEARISH')
+            ? 'BEARISH'
+            : 'NONE'
+        : 'NONE'
 
     return Object.freeze({
       unanimousDirection,

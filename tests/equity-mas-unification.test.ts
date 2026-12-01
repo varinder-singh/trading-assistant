@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { BlackboardContextScoper } from '../src/ai/mas/blackboard.js'
 import { OptionsFlowAgent, ConsensusJudgeAgent, TradingMASOrchestrator } from '../src/ai/mas/agents.js'
 import { MessageBusValidator, MultiLevelVerifier, RunDeadline, AtomicBudgetLedger } from '../src/ai/mas/contracts.js'
-import { TradePlanMathValidator } from '../src/ai/mas/tools.js'
+import { MASToolRegistry, TradePlanMathValidator } from '../src/ai/mas/tools.js'
 import type { TradingBlackboard, StructureBlackboardSlice } from '../src/ai/mas/types.js'
 import type { LLMProvider } from '../src/ai/types.js'
 import { EquityAnalysisService } from '../src/analysis/equity-analysis.js'
@@ -46,34 +46,96 @@ describe('Unified MAS Architecture across Equities & Options', () => {
       expect(gates.blockReasons.some((r) => r.includes('Benchmark index (NIFTY) is BEARISH'))).toBe(true)
     })
 
-    it('blocks shorting when stock 15m RSI < 35 (downside exhaustion protection)', () => {
+    it('blocks shorting when stock 15m RSI < 25 (extreme downside exhaustion protection)', () => {
       const input = {
         symbol: 'SBICARD',
         assetClass: 'EQUITY',
         isFnoListed: true,
-        tf15m: { price: 800, vwap: 810, vwapZScore: -1.2, rsi: 33.5 }, // RSI < 35
-        tf5m: { price: 800, rsi: 35 },
+        tf15m: { price: 800, vwap: 810, vwapZScore: -1.2, rsi: 23.5 },
+        tf5m: { price: 800, rsi: 25 },
         benchmark: { trend15m: 'SIDEWAYS', rsi15m: 48, relativeStrength: -0.5 },
       }
 
       const gates = scoper.computePreFlightGates(input, 'SCALPER')
       expect(gates.scalperAllowedActions).not.toContain('BUY_PE')
-      expect(gates.blockReasons.some((r) => r.includes('RSI (33.5) < 35: downward momentum exhausted'))).toBe(true)
+      expect(gates.blockReasons.some((r) => r.includes('RSI (23.5) < 25: downward momentum exhausted'))).toBe(true)
     })
 
-    it('blocks longing when stock 15m RSI > 65 (overbought extension protection)', () => {
+    it('blocks longing when stock 15m RSI > 75 (extreme overbought extension protection)', () => {
       const input = {
         symbol: 'BANKBARODA',
         assetClass: 'EQUITY',
         isFnoListed: true,
-        tf15m: { price: 250, vwap: 245, vwapZScore: 1.5, rsi: 68.2 }, // RSI > 65
-        tf5m: { price: 250, rsi: 70 },
+        tf15m: { price: 250, vwap: 245, vwapZScore: 1.5, rsi: 76.2 },
+        tf5m: { price: 250, rsi: 78 },
         benchmark: { trend15m: 'SIDEWAYS', rsi15m: 50, relativeStrength: 0.8 },
       }
 
       const gates = scoper.computePreFlightGates(input, 'SCALPER')
       expect(gates.scalperAllowedActions).not.toContain('BUY_CE')
-      expect(gates.blockReasons.some((r) => r.includes('RSI (68.2) > 65: upward momentum overextended'))).toBe(true)
+      expect(gates.blockReasons.some((r) => r.includes('RSI (76.2) > 75: upward momentum overextended'))).toBe(true)
+    })
+
+    it('allows healthy volume-surge breakouts with 15m RSI 68 (bullish) or 32 (bearish) when NIFTY is sideways', () => {
+      const bullBreakout = {
+        symbol: 'COALINDIA',
+        assetClass: 'STOCK_OPTION',
+        isFnoListed: true,
+        tf15m: { price: 420, vwap: 416, vwapZScore: 1.3, rsi: 68.5 },
+        tf5m: { price: 420, rsi: 70 },
+        benchmark: { trend15m: 'SIDEWAYS', rsi15m: 50, relativeStrength: 1.1 },
+      }
+      const bearBreakdown = {
+        symbol: 'PFC',
+        assetClass: 'STOCK_OPTION',
+        isFnoListed: true,
+        tf15m: { price: 332, vwap: 336, vwapZScore: -1.4, rsi: 32.0 },
+        tf5m: { price: 332, rsi: 30 },
+        benchmark: { trend15m: 'SIDEWAYS', rsi15m: 49, relativeStrength: -1.4 },
+      }
+
+      expect(scoper.computePreFlightGates(bullBreakout, 'SCALPER').scalperAllowedActions).toContain('BUY_CE')
+      expect(scoper.computePreFlightGates(bearBreakdown, 'SCALPER').scalperAllowedActions).toContain('BUY_PE')
+    })
+
+    it('does not flag bearish stock as VETO_COUNTER_TREND when NIFTY benchmark is SIDEWAYS and VIX is calm', () => {
+      const mockBlackboard: any = {
+        symbol: 'PFC',
+        structureSlice: { tf15m: { price: 331, vwap: 336, rsi14: 38 } },
+        macroSlice: {
+          benchmark: { trend15m: 'SIDEWAYS', rsi15m: 50 },
+          vix: { current: 13.2 },
+          gtiScore: undefined,
+        },
+      }
+      const tools = MASToolRegistry.buildStructureTools(mockBlackboard)
+      const sectorTool = tools.find((t) => t.name === 'inspectSectorBreadthAndBeta')!
+      const res: any = sectorTool.execute({ symbol: 'PFC' })
+      expect(res.recommendation).toBe('ALIGNED')
+      expect(res.sectorAlignment).toBe('NEUTRAL')
+    })
+
+    it('computeConflictMatrix ignores non-voting EQUITY_CASH_ONLY options envelope for unanimity', () => {
+      const structureEnv: any = {
+        lifecycleState: 'succeeded',
+        handoff: { claim: { bias: 'BEARISH', confidence: 82 } },
+      }
+      const optionsEnv: any = {
+        lifecycleState: 'succeeded',
+        handoff: { claim: { bias: 'NEUTRAL', confidence: 75, dominantFlow: 'EQUITY_CASH_ONLY' } },
+      }
+      const macroEnv: any = {
+        lifecycleState: 'succeeded',
+        handoff: { claim: { bias: 'NEUTRAL', confidence: 60, vetoRecommended: false } },
+      }
+      const matrix = scoper.computeConflictMatrix({
+        structureEnvelope: structureEnv,
+        optionsEnvelope: optionsEnv,
+        macroEnvelope: macroEnv,
+        verifier,
+      })
+      expect(matrix.hasDirectConflict).toBe(false)
+      expect(matrix.unanimousDirection).toBe('BEARISH')
     })
   })
 
@@ -164,7 +226,9 @@ describe('Unified MAS Architecture across Equities & Options', () => {
       const result = validator.validateCandidatePlan(candidate, 24000, 'SCALPER', 'intraday', gates, 'APPROVE')
       expect(result.valid).toBe(false)
       expect(result.isHardRiskVeto).toBe(true)
-      expect(result.errors.some((e) => e.includes('Decision confidence (70%) is below minimum execution threshold (75%)'))).toBe(true)
+      expect(
+        result.errors.some((e) => e.includes('Decision confidence (70%) is below minimum execution threshold (75%)'))
+      ).toBe(true)
     })
 
     it('TradePlanMathValidator accepts clean cash equity trade with BUY_EQUITY', () => {
