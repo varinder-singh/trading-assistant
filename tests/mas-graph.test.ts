@@ -15,9 +15,17 @@ import {
 import { END_NODE, StateGraph } from '../src/ai/mas/graph.js'
 import { BlackboardContextScoper } from '../src/ai/mas/blackboard.js'
 import { MASToolRegistry, ToolCallMediator, TradePlanMathValidator } from '../src/ai/mas/tools.js'
-import { PostMortemAgent, TradingMASOrchestrator } from '../src/ai/mas/agents.js'
+import { DialecticCouncilAgent, PostMortemAgent, TradingMASOrchestrator } from '../src/ai/mas/agents.js'
 import { DEFAULT_TRADING_DOMAIN_POLICY } from '../src/ai/mas/types.js'
-import type { TradingBlackboard } from '../src/ai/mas/types.js'
+import type {
+  AdversarialCriticReport,
+  AgentMessage,
+  ConflictMatrix,
+  MacroSpecialistReport,
+  OptionsSpecialistReport,
+  StructureSpecialistReport,
+  TradingBlackboard,
+} from '../src/ai/mas/types.js'
 import { HybridRetriever, MemoryService } from '../src/ai/memory.js'
 import type { LLMMessage, LLMProvider, LLMToolDefinition } from '../src/ai/types.js'
 
@@ -691,10 +699,367 @@ describe('Phase 2: Multi-Agent System (MAS) Engine & Book Standards (B1-B12)', (
     expect(synthesis.consensusReached).toBe(false)
     expect(synthesis.consensusBias).toBe('NO_TRADE')
     expect(synthesis.confidence).toBe(55)
-    expect(synthesis.resolutionRationale).toBe('Council could not reach consensus due to conflicting structure and options.')
+    expect(synthesis.resolutionRationale).toBe(
+      'Council could not reach consensus due to conflicting structure and options.'
+    )
     expect(synthesis.executionDirectives.suggestedLimitPrice).toBeUndefined()
     expect(synthesis.executionDirectives.mandatoryConditions).toHaveLength(2)
     expect(synthesis.speeches).toHaveLength(1)
     expect(span.status).toBe('vetoed')
+  })
+
+  describe('NIFTY Index Options Regression Guards (Exclusive Tools & Strict Quorum)', () => {
+    const makeEnvelope = <T>(sender: string, claim: T): AgentMessage<T> => ({
+      messageId: `msg_${sender}`,
+      correlationId: 'run_nifty_test',
+      sender,
+      recipient: 'ConsensusJudgeAgent',
+      claimVersion: 1,
+      timestampMs: 1000,
+      deadlineRemainingMs: 10000,
+      lifecycleState: 'succeeded',
+      handoff: {
+        claim,
+        provenance: { sourceAgent: sender, citedFields: [], toolCallsUsed: [] },
+        uncertainty: [],
+        action: 'PROPOSE',
+        permissions: [],
+        resultSchema: 'Test.v1',
+        acceptance: { verifiedCitations: true, verifiedReasoningActionMatch: true, withinDeadline: true },
+      },
+      hmacSignature: 'sig',
+    })
+
+    const makeStructureReport = (bias: StructureSpecialistReport['bias']): StructureSpecialistReport => ({
+      activeRegime: 'TREND',
+      bias,
+      setup: 'TRUE_BREAKOUT',
+      wavePhase: 'WAVE_3',
+      confidence: 80,
+      structuralSupport: 24400,
+      structuralResistance: 24600,
+      candidateIndexStopLoss: 24420,
+      candidateIndexTargets: [24600],
+      reason: 'Structure test report',
+    })
+
+    const makeOptionsReport = (
+      bias: OptionsSpecialistReport['bias'],
+      dominantFlow: string
+    ): OptionsSpecialistReport => ({
+      bias,
+      confidence: 75,
+      dominantFlow,
+      recommendedStrike: 24500,
+      recommendedOptionAction: bias === 'BULLISH' ? 'BUY_CE' : bias === 'BEARISH' ? 'BUY_PE' : 'NONE',
+      ivCrushRisk: 'LOW',
+      thetaDecayRisk: 'LOW',
+      keySignals: [],
+      reason: 'Options test report',
+    })
+
+    const makeMacroReport = (bias: MacroSpecialistReport['bias']): MacroSpecialistReport => ({
+      bias,
+      confidence: 70,
+      vixRegime: 'CALM',
+      institutionalFlowAligned: true,
+      vetoRecommended: false,
+      reason: 'Macro test report',
+    })
+
+    const makeCriticReport = (): AdversarialCriticReport => ({
+      verdict: 'APPROVE',
+      preMortemFailureScenario: 'None',
+      counterEvidence: [],
+      flowContradictionDetected: false,
+      recommendedConfidenceAdjustment: 0,
+      mandatoryConditions: [],
+      reason: 'Approved',
+    })
+
+    const makeCouncilBlackboard = (params: {
+      runId: string
+      structureBias: StructureSpecialistReport['bias']
+      optionsBias: OptionsSpecialistReport['bias']
+      macroBias: MacroSpecialistReport['bias']
+      conflictMatrix: ConflictMatrix
+    }): TradingBlackboard => {
+      const scoper = new BlackboardContextScoper()
+      const raw = createSampleMarketInput()
+      const { slice: optionsSlice, compactRows } = scoper.buildOptionsSlice(raw)
+      return {
+        runId: params.runId,
+        claimVersion: 1,
+        symbol: 'NIFTY',
+        userId: 'test_user',
+        startedAtMs: 1000,
+        deadlineMs: 25000,
+        policy: DEFAULT_TRADING_DOMAIN_POLICY,
+        taskContract: {
+          contractId: 'tc_test',
+          objective: 'Test NIFTY council',
+          constraints: [],
+          successCriteria: [],
+          escalationTrigger: 'Abstain',
+        },
+        preFlightGates: scoper.computePreFlightGates(raw, 'TREND'),
+        structureSlice: scoper.buildStructureSlice(raw),
+        optionsSlice,
+        macroSlice: scoper.buildMacroSlice(raw),
+        rawSwingPoints15m: [],
+        rawOptionRows: compactRows,
+        memoryContextTagged: createTaggedValue('none', 'UNTRUSTED_MEMORY', 'test'),
+        lifecycleState: 'succeeded',
+        activeAgent: 'TREND',
+        conflictMatrix: params.conflictMatrix,
+        structureEnvelope: makeEnvelope('RegimeAndStructureAgent', makeStructureReport(params.structureBias)),
+        optionsEnvelope: makeEnvelope('OptionsFlowAgent', makeOptionsReport(params.optionsBias, 'MIXED')),
+        macroEnvelope: makeEnvelope('MacroSentimentAgent', makeMacroReport(params.macroBias)),
+        criticEnvelope: makeEnvelope('AdversarialCriticAgent', makeCriticReport()),
+        mathValidationErrors: [],
+        repairAttempts: 0,
+        traceSpans: [],
+      }
+    }
+
+    it('computeConflictMatrix enforces strict multi-specialist unanimity for NIFTY (never single-specialist unanimity)', () => {
+      const scoper = new BlackboardContextScoper()
+      const verifier = new MultiLevelVerifier()
+
+      const structureBullish = makeEnvelope('RegimeAndStructureAgent', makeStructureReport('BULLISH'))
+      const optionsNeutral = makeEnvelope('OptionsFlowAgent', makeOptionsReport('NEUTRAL', 'MIXED'))
+      const macroNeutral = makeEnvelope('MacroSentimentAgent', makeMacroReport('NEUTRAL'))
+
+      const mixedMatrix = scoper.computeConflictMatrix({
+        structureEnvelope: structureBullish,
+        optionsEnvelope: optionsNeutral,
+        macroEnvelope: macroNeutral,
+        verifier,
+      })
+      expect(mixedMatrix.unanimousDirection).toBe('NONE')
+
+      const optionsBullish = makeEnvelope('OptionsFlowAgent', makeOptionsReport('BULLISH', 'SHORT_COVERING'))
+      const macroBullish = makeEnvelope('MacroSentimentAgent', makeMacroReport('BULLISH'))
+
+      const alignedMatrix = scoper.computeConflictMatrix({
+        structureEnvelope: structureBullish,
+        optionsEnvelope: optionsBullish,
+        macroEnvelope: macroBullish,
+        verifier,
+      })
+      expect(alignedMatrix.unanimousDirection).toBe('BULLISH')
+    })
+
+    it('assigns disjoint exclusive tool sets per agent and clean NIFTY Critic prompts in executeEnsembleGraph', async () => {
+      const captured: Record<string, { toolNames: string[]; systemPrompt: string; userPrompt: string }> = {}
+
+      const mockProvider: LLMProvider = {
+        name: 'mock-nifty-tools',
+        chat: async () => '{}',
+        chatWithTools: async (messages: LLMMessage[], tools: LLMToolDefinition[]) => {
+          const systemPrompt = messages[0]?.content || ''
+          const userPrompt = messages[1]?.content || ''
+          const toolNames = tools.map((t) => t.name)
+
+          if (systemPrompt.includes('RegimeAndStructureAgent')) {
+            captured.structure = { toolNames, systemPrompt, userPrompt }
+            return {
+              text: JSON.stringify({
+                activeRegime: 'TREND',
+                bias: 'BULLISH',
+                setup: 'TRUE_BREAKOUT',
+                wavePhase: 'WAVE_3',
+                confidence: 72,
+                structuralSupport: 24420,
+                structuralResistance: 24580,
+                candidateIndexStopLoss: 24430,
+                candidateIndexTargets: [24610, 24680],
+                citedIndicators: { rsi14: 62, vwap: 24470, support: 24420, resistance: 24580 },
+                reason: '15m Wave 3 breakout.',
+              }),
+              toolCalls: [],
+              estimatedInputTokens: 500,
+              estimatedOutputTokens: 150,
+              stepsUsed: 1,
+            }
+          }
+          if (systemPrompt.includes('OptionsFlowAgent')) {
+            captured.options = { toolNames, systemPrompt, userPrompt }
+            return {
+              text: JSON.stringify({
+                bias: 'BULLISH',
+                confidence: 82,
+                dominantFlow: 'LONG_BUILDUP',
+                recommendedStrike: 24500,
+                recommendedOptionAction: 'BUY_CE',
+                ivCrushRisk: 'LOW',
+                thetaDecayRisk: 'LOW',
+                keySignals: ['24500 CE Short Covering'],
+                citedIndicators: { pcr: 1.18 },
+                reason: 'Call short covering.',
+              }),
+              toolCalls: [],
+              estimatedInputTokens: 500,
+              estimatedOutputTokens: 150,
+              stepsUsed: 1,
+            }
+          }
+          if (systemPrompt.includes('MacroSentimentAgent')) {
+            captured.macro = { toolNames, systemPrompt, userPrompt }
+            return {
+              text: JSON.stringify({
+                bias: 'BULLISH',
+                confidence: 78,
+                vixRegime: 'CALM',
+                institutionalFlowAligned: true,
+                vetoRecommended: false,
+                citedIndicators: { gtiComposite: 0.45 },
+                reason: 'Calm VIX and positive GTI.',
+              }),
+              toolCalls: [],
+              estimatedInputTokens: 400,
+              estimatedOutputTokens: 120,
+              stepsUsed: 1,
+            }
+          }
+          if (systemPrompt.includes('AdversarialCriticAgent')) {
+            captured.critic = { toolNames, systemPrompt, userPrompt }
+            return {
+              text: JSON.stringify({
+                verdict: 'APPROVE',
+                preMortemFailureScenario: 'Resistance rejection at 24580.',
+                counterEvidence: [],
+                flowContradictionDetected: false,
+                recommendedConfidenceAdjustment: 0,
+                mandatoryConditions: [],
+                reason: 'Aligned setup.',
+              }),
+              toolCalls: [],
+              estimatedInputTokens: 600,
+              estimatedOutputTokens: 140,
+              stepsUsed: 1,
+            }
+          }
+          return {
+            text: JSON.stringify({
+              decision: 'BUY',
+              setup: 'TRUE_BREAKOUT',
+              macroTrend: 'UPTREND',
+              instrument: 'OPTIONS',
+              optionAction: 'BUY_CE',
+              strike: 24500,
+              reason: 'Unanimous NIFTY bullish breakout.',
+              confidence: 82,
+              entry: 24500,
+              stopLoss: 24430,
+              targets: [24610, 24680],
+              riskRewardRatio: 1.57,
+            }),
+            toolCalls: [],
+            estimatedInputTokens: 700,
+            estimatedOutputTokens: 160,
+            stepsUsed: 1,
+          }
+        },
+      }
+
+      const orchestrator = new TradingMASOrchestrator(() => mockProvider, new MemoryService())
+      await orchestrator.executeEnsembleGraph(createSampleMarketInput(), 'TREND', '')
+
+      expect(captured.structure?.toolNames).toEqual([
+        'inspectWaveAndSwings',
+        'getReversalQualityBreakdown',
+        'inspectSessionHorizon',
+      ])
+      expect(captured.options?.toolNames).toEqual([
+        'inspectOptionStrikeChain',
+        'simulateStrikePayoff',
+        'inspectOptionVelocity',
+        'inspectDynamicGreeksSurface',
+      ])
+      expect(captured.macro?.toolNames).toEqual(['inspectGtiComponents'])
+      expect(captured.critic?.toolNames).toEqual(['queryPastRegimeFailures', 'verifyTradeMath'])
+
+      const allTools = (['structure', 'options', 'macro', 'critic'] as const).flatMap(
+        (key) => captured[key]?.toolNames ?? []
+      )
+      expect(new Set(allTools).size).toBe(allTools.length)
+
+      expect(captured.critic?.systemPrompt).not.toContain('EQUITY_CASH_ONLY')
+      expect(captured.critic?.userPrompt).not.toContain('PRECOMPUTED SESSION & BENCHMARK CHECKS')
+    })
+
+    it('DialecticCouncilAgent blocks single-specialist fast-path on NIFTY and allows NO_TRADE fast-path when all are NEUTRAL', async () => {
+      const council = new DialecticCouncilAgent()
+      const ledger = new AtomicBudgetLedger(10000)
+
+      let llmCalled = false
+      const activeDeliberationProvider: LLMProvider = {
+        name: 'mock-council',
+        chat: async () => {
+          llmCalled = true
+          return JSON.stringify({
+            consensusReached: false,
+            consensusBias: 'NO_TRADE',
+            consensusOptionAction: 'NONE',
+            confidence: 40,
+            resolutionRationale: 'Options flow is neutral despite bullish structure; standing aside.',
+            executionDirectives: { mandatoryConditions: [] },
+            speeches: [],
+          })
+        },
+      }
+
+      const nonUnanimousNiftyBlackboard = makeCouncilBlackboard({
+        runId: 'nifty_non_unanimous',
+        structureBias: 'BULLISH',
+        optionsBias: 'NEUTRAL',
+        macroBias: 'NEUTRAL',
+        conflictMatrix: {
+          unanimousDirection: 'NONE',
+          hasDirectConflict: false,
+          conflicts: [],
+          missingPerspectives: [],
+          weightedBullishScore: 0.8,
+          weightedBearishScore: 0,
+          highestConvictionAgent: 'RegimeAndStructureAgent',
+        },
+      })
+
+      const activeResult = await council.deliberate(nonUnanimousNiftyBlackboard, activeDeliberationProvider, ledger)
+      expect(llmCalled).toBe(true)
+      expect(activeResult.synthesis.consensusBias).toBe('NO_TRADE')
+
+      let neutralLlmCalled = false
+      const failIfCalledProvider: LLMProvider = {
+        name: 'mock-fail-if-called',
+        chat: async () => {
+          neutralLlmCalled = true
+          throw new Error('Should not invoke LLM when all NIFTY specialists are NEUTRAL')
+        },
+      }
+
+      const allNeutralNiftyBlackboard = makeCouncilBlackboard({
+        runId: 'nifty_all_neutral',
+        structureBias: 'NEUTRAL',
+        optionsBias: 'NEUTRAL',
+        macroBias: 'NEUTRAL',
+        conflictMatrix: {
+          unanimousDirection: 'NONE',
+          hasDirectConflict: false,
+          conflicts: [],
+          missingPerspectives: [],
+          weightedBullishScore: 0,
+          weightedBearishScore: 0,
+          highestConvictionAgent: 'RegimeAndStructureAgent',
+        },
+      })
+
+      const neutralResult = await council.deliberate(allNeutralNiftyBlackboard, failIfCalledProvider, ledger)
+      expect(neutralLlmCalled).toBe(false)
+      expect(neutralResult.synthesis.consensusBias).toBe('NO_TRADE')
+      expect(neutralResult.synthesis.consensusOptionAction).toBe('NONE')
+      expect(neutralResult.synthesis.confidence).toBe(0)
+    })
   })
 })

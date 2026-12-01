@@ -171,4 +171,31 @@ describe('JSON Sanitizer & Normalizer', () => {
     expect(safeJsonParse('', fallback, 'MacroSentimentAgent')).toBe(fallback)
     expect(safeJsonParse('   \n  ', fallback, 'AdversarialCriticAgent')).toBe(fallback)
   })
+
+  it('extracts the last valid JSON block when LLM emits multiple fenced JSON blocks with prose between them', () => {
+    const raw = `Reasoning: Market is consolidating.
+Final JSON structure:
+\`\`\`json
+{
+  "activeRegime": "SCALPER",
+  "bias": "NEUTRAL",
+  "setup": "NONE",
+  "confidence": 30
+}
+\`\`\`
+I will now generate the JSON output.
+\`\`\`json
+{
+  "activeRegime": "SCALPER",
+  "bias": "NEUTRAL",
+  "setup": "NONE",
+  "confidence": 35,
+  "citedIndicators": { "rsi14": 42.53, "vwap": 0, "support": 25864.35, "resistance": 26077.15 }
+}
+\`\`\``
+    const parsed = safeJsonParse(raw, {}, 'RegimeAndStructureAgent')
+    expect(parsed.bias).toBe('NEUTRAL')
+    expect(parsed.confidence).toBe(35)
+    expect(parsed.citedIndicators.rsi14).toBe(42.53)
+  })
 })

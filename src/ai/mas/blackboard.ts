@@ -497,15 +497,11 @@ export class BlackboardContextScoper {
         ? entries.reduce((best, curr) => (curr.conf * curr.weight > best.conf * best.weight ? curr : best))
         : { name: 'None' }
 
-    const directionalEntries = entries.filter((e) => e.bias === 'BULLISH' || e.bias === 'BEARISH')
-    const unanimousDirection =
-      directionalEntries.length > 0 && !hasDirectConflict && !macroEnvelope?.handoff.claim.vetoRecommended
-        ? directionalEntries.every((e) => e.bias === 'BULLISH')
-          ? 'BULLISH'
-          : directionalEntries.every((e) => e.bias === 'BEARISH')
-            ? 'BEARISH'
-            : 'NONE'
-        : 'NONE'
+    const unanimousDirection = macroEnvelope?.handoff.claim.vetoRecommended
+      ? 'NONE'
+      : isOptionsNonVoting
+        ? this.resolveCashEquityUnanimousDirection(entries)
+        : this.resolveOptionsUnanimousDirection(entries)
 
     return Object.freeze({
       unanimousDirection,
@@ -516,5 +512,20 @@ export class BlackboardContextScoper {
       weightedBearishScore: Number(weightedBearishScore.toFixed(3)),
       highestConvictionAgent: highestEntry.name,
     })
+  }
+
+  private resolveCashEquityUnanimousDirection(
+    entries: ReadonlyArray<{ bias: string }>
+  ): 'BULLISH' | 'BEARISH' | 'NONE' {
+    const directionalEntries = entries.filter((e) => e.bias === 'BULLISH' || e.bias === 'BEARISH')
+    if (directionalEntries.length === 0) return 'NONE'
+    if (directionalEntries.every((e) => e.bias === 'BULLISH')) return 'BULLISH'
+    return directionalEntries.every((e) => e.bias === 'BEARISH') ? 'BEARISH' : 'NONE'
+  }
+
+  private resolveOptionsUnanimousDirection(entries: ReadonlyArray<{ bias: string }>): 'BULLISH' | 'BEARISH' | 'NONE' {
+    if (entries.length < 2) return 'NONE'
+    if (entries.every((e) => e.bias === 'BULLISH')) return 'BULLISH'
+    return entries.every((e) => e.bias === 'BEARISH') ? 'BEARISH' : 'NONE'
   }
 }

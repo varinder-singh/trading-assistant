@@ -13,32 +13,67 @@
  * "undefined", comments, or trailing commas inside legitimate string values are never mutated.
  */
 
+function extractLastFencedJsonBlock(text: string): string | null {
+  const fenceRegex = /```(?:json)?\s*\n?([\s\S]*?)```/gi
+  const matches = [...text.matchAll(fenceRegex)]
+    .map((m) => (m[1] || '').trim())
+    .filter((block) => (block.startsWith('{') && block.endsWith('}')) || (block.startsWith('[') && block.endsWith(']')))
+  return matches.length > 0 ? matches[matches.length - 1]! : null
+}
+
+function isEscapedQuote(text: string, quoteIndex: number): boolean {
+  let backslashes = 0
+  for (let idx = quoteIndex - 1; idx >= 0 && text[idx] === '\\'; idx--) {
+    backslashes++
+  }
+  return backslashes % 2 === 1
+}
+
+function extractLastBalancedObject(text: string): string | null {
+  const lastBrace = text.lastIndexOf('}')
+  if (lastBrace === -1) return null
+
+  let depth = 0
+  let inString = false
+  for (let i = lastBrace; i >= 0; i--) {
+    const ch = text[i]
+    if (ch === '"' && !isEscapedQuote(text, i)) {
+      inString = !inString
+      continue
+    }
+    if (inString) continue
+    if (ch === '}') depth++
+    else if (ch === '{') {
+      depth--
+      if (depth === 0) {
+        return text.substring(i, lastBrace + 1).trim()
+      }
+    }
+  }
+  return null
+}
+
 export function extractJsonBlock(raw: string): string {
   const text = String(raw || '').trim()
   if (!text) return ''
 
-  // 1. Strip markdown fences if present
-  const fenced = text
-    .replace(/^```(?:json)?\s*\n?/, '')
-    .replace(/\n?```\s*$/, '')
-    .trim()
+  // 1. Prefer the last valid fenced JSON block (handles models that emit reasoning + draft JSON + final JSON)
+  const fencedBlock = extractLastFencedJsonBlock(text)
+  if (fencedBlock) return fencedBlock
 
-  if ((fenced.startsWith('{') && fenced.endsWith('}')) || (fenced.startsWith('[') && fenced.endsWith(']'))) {
-    return fenced
+  // 2. If the entire text is already a single JSON object or array
+  if ((text.startsWith('{') && text.endsWith('}')) || (text.startsWith('[') && text.endsWith(']'))) {
+    return text
   }
 
-  // 2. Fallback: extract substring between first '{' and last '}'
-  const firstBrace = text.indexOf('{')
-  const lastBrace = text.lastIndexOf('}')
+  // 3. Extract the last balanced {...} JSON object (prevents spanning across two separate JSON blocks)
+  const balancedObject = extractLastBalancedObject(text)
+  if (balancedObject) return balancedObject
+
+  // 4. Fallback: extract substring between first '[' and last ']'
   const firstBracket = text.indexOf('[')
   const lastBracket = text.lastIndexOf(']')
-
-  const hasBraces = firstBrace !== -1 && lastBrace > firstBrace
-  const hasBrackets = firstBracket !== -1 && lastBracket > firstBracket
-
-  if (hasBraces && (!hasBrackets || firstBrace < firstBracket)) {
-    return text.substring(firstBrace, lastBrace + 1).trim()
-  } else if (hasBrackets) {
+  if (firstBracket !== -1 && lastBracket > firstBracket) {
     return text.substring(firstBracket, lastBracket + 1).trim()
   }
 
