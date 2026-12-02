@@ -48,7 +48,7 @@ describe('runAnalysis', () => {
       confidence: 100,
       rationale: 'test',
     })
-    vi.mocked(LLMService.prototype.analyzeWithEnsemble).mockResolvedValue({
+    vi.mocked(LLMService.prototype.analyzeIndexOptionsWithMAS).mockResolvedValue({
       decision: 'BUY',
       setup: 'TRUE_BREAKOUT',
       macroTrend: 'BULLISH',
@@ -69,7 +69,7 @@ describe('runAnalysis', () => {
     expect(result.tf15m).toBeDefined()
     expect(result.tf5m).toBeDefined()
     expect(result.aiDecision?.decision).toBe('BUY')
-    expect(LLMService.prototype.analyzeWithEnsemble).toHaveBeenCalledWith(
+    expect(LLMService.prototype.analyzeIndexOptionsWithMAS).toHaveBeenCalledWith(
       expect.objectContaining({
         tf1h: expect.any(Object),
         tf15m: expect.any(Object),

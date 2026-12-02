@@ -130,7 +130,7 @@ export class TradeAnalysisService {
       agentType: activeAgent,
     })
 
-    const aiDecision = await this.llmService.analyzeWithEnsemble(
+    const aiDecision = await this.llmService.analyzeIndexOptionsWithMAS(
       {
         tf1h,
         tf30m,
@@ -398,7 +398,7 @@ export class TradeAnalysisService {
 
     const agentType = await this.resolvePositionAgentType(openPosition, marketData, userId)
 
-    const decision = await this.llmService.managePositionWithAI(
+    const decision = await this.llmService.manageIndexPositionWithMAS(
       {
         openPosition,
         marketData,

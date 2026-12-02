@@ -1,6 +1,10 @@
 import { getLLMProvider } from './factory.js'
 import { SCALPER_RULES, TREND_RULES, POSITION_MANAGEMENT_RULES, ORCHESTRATOR_PROMPT } from './prompts.js'
 import { TradingMASOrchestrator } from './mas/agents.js'
+import { IndexOptionsMASOrchestrator } from './mas/index-options/orchestrator.js'
+import { CashEquityMASOrchestrator } from './mas/cash-equity/orchestrator.js'
+import { StockOptionsMASOrchestrator } from './mas/stock-options/orchestrator.js'
+import type { MarketId } from '../markets/types.js'
 import type {
   TradingAgentType,
   OrchestratorResponse,
@@ -103,12 +107,18 @@ import { MemoryService } from './memory.js'
 
 export class LLMService {
   public readonly masOrchestrator: TradingMASOrchestrator
+  public readonly indexOptionsMas: IndexOptionsMASOrchestrator
+  public readonly cashEquityMas: CashEquityMASOrchestrator
+  public readonly stockOptionsMas: StockOptionsMASOrchestrator
 
   constructor(
     private readonly providerFactory: () => LLMProvider = getLLMProvider,
     private readonly memory: MemoryService = memoryService
   ) {
     this.masOrchestrator = new TradingMASOrchestrator(this.providerFactory, this.memory)
+    this.indexOptionsMas = new IndexOptionsMASOrchestrator(this.providerFactory, this.memory)
+    this.cashEquityMas = new CashEquityMASOrchestrator(this.providerFactory, this.memory)
+    this.stockOptionsMas = new StockOptionsMASOrchestrator(this.providerFactory, this.memory)
   }
 
   private emitUpdate(update: AgentUpdate) {
@@ -404,6 +414,276 @@ IMPORTANT: Do NOT attempt to guess the option premium price. Identify the struct
         message: 'Internal AI error during analysis.',
       })
       return
+    }
+  }
+
+  public async analyzeIndexOptionsWithMAS(
+    input: Record<string, unknown>,
+    agentType: TradingAgentType = 'SCALPER',
+    userId: string = ''
+  ): Promise<AISuccessResponse | undefined> {
+    console.log(`[AI] Starting Isolated Index Options MAS Graph Analysis (${agentType} regime)...`)
+    this.emitUpdate({
+      agent: agentType,
+      status: 'thinking',
+      message: 'Index Options MAS: Structure, Options & Macro/GTI specialists analyzing in parallel...',
+    })
+
+    try {
+      return await this.indexOptionsMas.executeGraph(input, agentType, userId)
+    } catch (error: unknown) {
+      console.error('[AI] Index Options MAS Analysis Error:', error)
+      this.emitUpdate({
+        agent: agentType,
+        status: 'error',
+        message: 'Index Options MAS analysis failed. Falling back to single-agent mode.',
+      })
+      return this.analyzeWithAI(input, agentType)
+    }
+  }
+
+  public async manageIndexPositionWithMAS(
+    input: Record<string, unknown>,
+    agentType: TradingAgentType = 'SCALPER',
+    userId: string = ''
+  ): Promise<{
+    decision: 'HOLD' | 'EXIT' | 'UPDATE_SL'
+    newIndexStopLoss?: number | null
+    reason: string
+    confidence: number
+    cleanSlateCounterfactual?: string
+  }> {
+    const openPosition = (input.openPosition as Record<string, unknown> | undefined) ?? {}
+    const marketData = (input.marketData as Record<string, unknown> | undefined) ?? {}
+    const symbol = String(openPosition.symbol || 'NIFTY')
+    const tf15m = (marketData.tf15m as Record<string, unknown> | undefined) ?? {}
+    const vixObj = (marketData.vix as Record<string, unknown> | undefined) ?? {}
+    const trend = String(tf15m.trend || 'SIDEWAYS')
+    const vix = Number(vixObj.current || 15)
+
+    this.emitUpdate({
+      agent: 'Risk Manager',
+      status: 'thinking',
+      message: `Evaluating risk & clean-slate counterfactual for ${symbol}...`,
+    })
+
+    try {
+      const pastTrades = await this.memory.getRegimeStats(userId, symbol, trend, vix)
+      const memoryPrompt = this.memory.formatForPrompt(pastTrades, agentType, symbol, vix)
+      const cleanedMarketData = this.sanitizeForLLM({ marketData }).marketData
+      const provider = this.providerFactory()
+
+      const result = await this.indexOptionsMas.guardianAgent.evaluateOpenPosition(
+        { ...input, marketData: cleanedMarketData },
+        agentType,
+        provider,
+        memoryPrompt
+      )
+
+      this.emitUpdate({
+        agent: 'Risk Manager',
+        status: 'decided',
+        message: `${result.decision} (${result.cleanSlateCounterfactual}): ${result.reason}`,
+        data: result,
+      })
+
+      return result
+    } catch (error: unknown) {
+      console.error('[AI] Error in manageIndexPositionWithMAS:', error)
+      this.emitUpdate({
+        agent: 'Risk Manager',
+        status: 'error',
+        message: 'Index position evaluation failed. Holding for safety.',
+      })
+      return {
+        decision: 'HOLD',
+        reason: 'AI re-evaluation failed, holding as safety fallback',
+        confidence: 0,
+      }
+    }
+  }
+
+  public async analyzeCashEquityWithMAS(
+    input: Record<string, unknown>,
+    agentType: TradingAgentType = 'SCALPER',
+    userId: string = ''
+  ): Promise<AISuccessResponse | undefined> {
+    console.log(`[AI] Starting Isolated Cash Equity MAS Graph Analysis (${String(input.marketId || 'ACTIVE')})...`)
+    this.emitUpdate({
+      agent: agentType,
+      status: 'thinking',
+      message: 'Cash Equity MAS: Structure & Benchmark specialists analyzing in parallel...',
+    })
+
+    try {
+      return await this.cashEquityMas.executeGraph(input, agentType, userId)
+    } catch (error: unknown) {
+      console.error('[AI] Cash Equity MAS Analysis Error:', error)
+      this.emitUpdate({
+        agent: agentType,
+        status: 'error',
+        message: 'Cash Equity MAS analysis failed.',
+      })
+      return undefined
+    }
+  }
+
+  public async manageCashEquityPositionWithMAS(
+    input: Record<string, unknown>,
+    agentType: TradingAgentType = 'SCALPER',
+    userId: string = '',
+    marketId?: MarketId
+  ): Promise<{
+    decision: 'HOLD' | 'EXIT' | 'UPDATE_SL'
+    newStopLoss?: number | null
+    reason: string
+    confidence: number
+    cleanSlateCounterfactual?: string
+  }> {
+    const openPosition = (input.openPosition as Record<string, unknown> | undefined) ?? {}
+    const marketData = (input.marketData as Record<string, unknown> | undefined) ?? {}
+    const symbol = String(openPosition.symbol || 'EQUITY')
+    const tf15m = (marketData.tf15m as Record<string, unknown> | undefined) ?? {}
+    const vixObj = (marketData.vix as Record<string, unknown> | undefined) ?? {}
+    const trend = String(tf15m.trend || 'SIDEWAYS')
+    const vix = Number(vixObj.current || 15)
+
+    this.emitUpdate({
+      agent: 'Risk Manager',
+      status: 'thinking',
+      message: `Evaluating cash equity risk & clean-slate counterfactual for ${symbol}...`,
+    })
+
+    try {
+      const pastTrades = await this.memory.getRegimeStats(userId, symbol, trend, vix)
+      const memoryPrompt = this.memory.formatForPrompt(pastTrades, agentType, symbol, vix)
+      const cleanedMarketData = this.sanitizeForLLM({ marketData }).marketData
+      const provider = this.providerFactory()
+
+      const result = await this.cashEquityMas.guardianAgent.evaluateOpenPosition(
+        { ...input, marketData: cleanedMarketData },
+        agentType,
+        provider,
+        memoryPrompt,
+        marketId
+      )
+
+      this.emitUpdate({
+        agent: 'Risk Manager',
+        status: 'decided',
+        message: `${result.decision} (${result.cleanSlateCounterfactual}): ${result.reason}`,
+        data: result,
+      })
+
+      return result
+    } catch (error: unknown) {
+      console.error('[AI] Error in manageCashEquityPositionWithMAS:', error)
+      this.emitUpdate({
+        agent: 'Risk Manager',
+        status: 'error',
+        message: 'Cash equity position evaluation failed. Holding for safety.',
+      })
+      return {
+        decision: 'HOLD',
+        reason: 'AI re-evaluation failed, holding as safety fallback',
+        confidence: 0,
+      }
+    }
+  }
+
+  /**
+   * Routes Stock F&O Options entry deliberation exclusively through StockOptionsMASOrchestrator
+   * so NSE physical-settlement rules and equity-option liquidity stay isolated from Index/Cash paths.
+   */
+  public async analyzeStockOptionsWithMAS(
+    input: Record<string, unknown>,
+    agentType: TradingAgentType = 'SCALPER',
+    userId: string = ''
+  ): Promise<AISuccessResponse | undefined> {
+    console.log(`[AI] Starting Isolated Stock Options MAS Graph Analysis (${String(input.marketId || 'ACTIVE')})...`)
+    this.emitUpdate({
+      agent: agentType,
+      status: 'thinking',
+      message: 'Stock Options MAS: Structure, Option Chain & Benchmark specialists analyzing in parallel...',
+    })
+
+    try {
+      return await this.stockOptionsMas.executeGraph(input, agentType, userId)
+    } catch (error: unknown) {
+      console.error('[AI] Stock Options MAS Analysis Error:', error)
+      this.emitUpdate({
+        agent: agentType,
+        status: 'error',
+        message: 'Stock Options MAS analysis failed.',
+      })
+      return undefined
+    }
+  }
+
+  /**
+   * Evaluates live Stock F&O Option positions via the isolated StockOptionPositionGuardianAgent
+   * to enforce expiry/settlement cutoffs without mixing entry-stage or index tools.
+   */
+  public async manageStockOptionPositionWithMAS(
+    input: Record<string, unknown>,
+    agentType: TradingAgentType = 'SCALPER',
+    userId: string = '',
+    marketId?: MarketId
+  ): Promise<{
+    decision: 'HOLD' | 'EXIT' | 'UPDATE_SL'
+    newStopLoss?: number | null
+    reason: string
+    confidence: number
+    cleanSlateCounterfactual?: string
+  }> {
+    const openPosition = (input.openPosition as Record<string, unknown> | undefined) ?? {}
+    const marketData = (input.marketData as Record<string, unknown> | undefined) ?? {}
+    const symbol = String(openPosition.symbol || 'STOCK_OPT')
+    const tf15m = (marketData.tf15m as Record<string, unknown> | undefined) ?? {}
+    const vixObj = (marketData.vix as Record<string, unknown> | undefined) ?? {}
+    const trend = String(tf15m.trend || 'SIDEWAYS')
+    const vix = Number(vixObj.current || 15)
+
+    this.emitUpdate({
+      agent: 'Risk Manager',
+      status: 'thinking',
+      message: `Evaluating stock option risk & settlement safety for ${symbol}...`,
+    })
+
+    try {
+      const pastTrades = await this.memory.getRegimeStats(userId, symbol, trend, vix)
+      const memoryPrompt = this.memory.formatForPrompt(pastTrades, agentType, symbol, vix)
+      const cleanedMarketData = this.sanitizeForLLM({ marketData }).marketData
+      const provider = this.providerFactory()
+
+      const result = await this.stockOptionsMas.guardianAgent.evaluateOpenPosition(
+        { ...input, marketData: cleanedMarketData },
+        agentType,
+        provider,
+        memoryPrompt,
+        marketId
+      )
+
+      this.emitUpdate({
+        agent: 'Risk Manager',
+        status: 'decided',
+        message: `${result.decision} (${result.cleanSlateCounterfactual}): ${result.reason}`,
+        data: result,
+      })
+
+      return result
+    } catch (error: unknown) {
+      console.error('[AI] Error in manageStockOptionPositionWithMAS:', error)
+      this.emitUpdate({
+        agent: 'Risk Manager',
+        status: 'error',
+        message: 'Stock option position evaluation failed. Holding for safety.',
+      })
+      return {
+        decision: 'HOLD',
+        reason: 'AI re-evaluation failed, holding as safety fallback',
+        confidence: 0,
+      }
     }
   }
 
