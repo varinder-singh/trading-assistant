@@ -18,6 +18,60 @@ export interface StockOptionsValidationResult {
   readonly computedRiskRewardRatio: number
 }
 
+export interface SuggestedTradeGeometry {
+  readonly suggestedStrike?: number | null | undefined
+  readonly suggestedEntry: number
+  readonly suggestedStopLoss: number
+  readonly suggestedTargets: readonly number[]
+  readonly targetRiskRewardRatio: number
+  readonly guidance: string
+}
+
+/**
+ * Computes bounded, ATR-aware continuation stop-loss and targets (>= 1.6R) when an
+ * LLM Judge emits a Gate 2 R:R error (e.g., mistaking nearby intraday support for target),
+ * giving the Judge constructive repair geometry within strict percentage limits.
+ */
+export function computeSuggestedOptionLevels(
+  blackboard: StockOptionsBlackboard,
+  optionAction: 'BUY_CE' | 'BUY_PE',
+  rawEntry: number,
+  rawStopLoss: number,
+  effectiveStrike: number | null
+): SuggestedTradeGeometry {
+  const spot = blackboard.structureSlice.tf15m.price
+  const entry = rawEntry > 0 && !Number.isNaN(rawEntry) ? rawEntry : spot
+  const isPut = optionAction === 'BUY_PE'
+  const bounds =
+    blackboard.structureSlice.mode === 'swing' ? blackboard.policy.swingBounds : blackboard.policy.intradayBounds
+  const minSlDist = entry * Math.max(bounds.minSlPct, 0.005)
+  const maxSlDist = entry * bounds.maxSlPct
+  const atr = blackboard.structureSlice.tf15m.atr14 || entry * 0.008
+  const rawSlValid =
+    rawStopLoss > 0 && !Number.isNaN(rawStopLoss) && (isPut ? rawStopLoss > entry : rawStopLoss < entry)
+  const desiredSlDist = rawSlValid ? Math.abs(rawStopLoss - entry) : Math.max(atr * 1.5, entry * 0.008)
+  const boundedSlDist = Math.min(Math.max(desiredSlDist, minSlDist), maxSlDist)
+  const suggestedStopLoss = Number((isPut ? entry + boundedSlDist : entry - boundedSlDist).toFixed(2))
+
+  const maxTargetDist = entry * bounds.maxTargetPct
+  const t1Dist = Math.min(Math.max(boundedSlDist * 1.6, entry * 0.008), maxTargetDist)
+  const t2Dist = Math.min(Math.max(boundedSlDist * 2.4, t1Dist * 1.2), maxTargetDist)
+  const suggestedTargets = [
+    Number((isPut ? entry - t1Dist : entry + t1Dist).toFixed(2)),
+    Number((isPut ? entry - t2Dist : entry + t2Dist).toFixed(2)),
+  ]
+  const actualRr = boundedSlDist > 0 ? Number((t1Dist / boundedSlDist).toFixed(2)) : bounds.minRiskRewardRatio
+
+  return {
+    suggestedStrike: effectiveStrike,
+    suggestedEntry: entry,
+    suggestedStopLoss,
+    suggestedTargets,
+    targetRiskRewardRatio: actualRr,
+    guidance: `Use continuation ${isPut ? 'downside' : 'upside'} targets (${suggestedTargets.join(', ')}) achieving ${actualRr}R with strike=${effectiveStrike ?? 'ATM'} and re-verify.`,
+  }
+}
+
 /**
  * Validates Stock F&O Option plans deterministically across regulatory gates, action
  * exclusivity (BUY_CE/BUY_PE only), option liquidity/1-lot risk, and underlying spot R:R.
@@ -545,29 +599,36 @@ export class StockOptionsToolRegistry {
       {
         name: 'verifyFinalStockOptionTradePlan',
         description:
-          'Validates candidate Stock Option decision (BUY_CE / BUY_PE), strike, liquidity, and underlying R:R.',
+          'Validates candidate Stock Option decision (BUY_CE / BUY_PE), strike, liquidity, and underlying R:R, returning continuation target geometry hints on Gate 2 R:R errors.',
         parameters: {
           type: 'object',
           properties: {
             decision: { type: 'string', description: 'BUY or NO_TRADE' },
             optionAction: { type: 'string', description: 'BUY_CE, BUY_PE, or NONE' },
-            strike: { type: 'number', description: 'Option strike price' },
+            strike: { type: 'number', description: 'Option strike price (e.g. ATM strike from Chain slice)' },
             setup: { type: 'string', description: 'Setup classification' },
             confidence: { type: 'number', description: 'Confidence 0-100' },
             entry: { type: 'number', description: 'Underlying stock entry spot price' },
             stopLoss: { type: 'number', description: 'Underlying stock stopLoss spot price' },
             firstTarget: { type: 'number', description: 'First underlying stock target price' },
           },
-          required: ['decision', 'optionAction', 'confidence', 'entry', 'stopLoss', 'firstTarget'],
+          required: ['decision', 'optionAction', 'strike', 'confidence', 'entry', 'stopLoss', 'firstTarget'],
         },
         execute: (args) => {
+          const parsedAction = String(args.optionAction || 'NONE') as AISuccessResponse['optionAction']
+          const rawStrike = args.strike !== undefined && args.strike !== null ? Number(args.strike) : 0
+          const effectiveStrike =
+            rawStrike > 0 && !Number.isNaN(rawStrike)
+              ? rawStrike
+              : blackboard.chainEnvelope?.handoff.claim.recommendedStrike || blackboard.chainSlice.atmStrike || null
+
           const candidate: AISuccessResponse = {
             decision: String(args.decision || 'NO_TRADE') as AISuccessResponse['decision'],
-            optionAction: String(args.optionAction || 'NONE') as AISuccessResponse['optionAction'],
+            optionAction: parsedAction,
             setup: String(args.setup || 'NONE') as AISuccessResponse['setup'],
             macroTrend: blackboard.structureSlice.tf15m.trend,
             instrument: 'OPTIONS',
-            strike: args.strike !== undefined && args.strike !== null ? Number(args.strike) : null,
+            strike: effectiveStrike,
             entry: Number(args.entry),
             stopLoss: Number(args.stopLoss),
             targets: [Number(args.firstTarget)],
@@ -575,11 +636,28 @@ export class StockOptionsToolRegistry {
             confidence: Number(args.confidence ?? 0),
             reason: 'Judge pre-emission verification',
           }
-          return mathValidator.validateCandidatePlan(
+          const validation = mathValidator.validateCandidatePlan(
             candidate,
             blackboard,
             blackboard.criticEnvelope?.handoff.claim.verdict
           )
+          const needsGeometryHint =
+            !validation.valid && !validation.isHardRiskVeto && (parsedAction === 'BUY_CE' || parsedAction === 'BUY_PE')
+          return {
+            ...validation,
+            resolvedStrike: effectiveStrike,
+            ...(needsGeometryHint
+              ? {
+                  suggestedGeometry: computeSuggestedOptionLevels(
+                    blackboard,
+                    parsedAction,
+                    candidate.entry,
+                    candidate.stopLoss,
+                    effectiveStrike
+                  ),
+                }
+              : {}),
+          }
         },
       },
     ]

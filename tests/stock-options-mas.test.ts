@@ -9,7 +9,7 @@ import { StockOptionPositionGuardianAgent } from '../src/ai/mas/stock-options/ag
 import { StockOptionsBlackboardScoper } from '../src/ai/mas/stock-options/blackboard.js'
 import { StockOptionsMASOrchestrator } from '../src/ai/mas/stock-options/orchestrator.js'
 import { sanitizeStockOptionsDecision } from '../src/ai/mas/stock-options/sanitizer.js'
-import { StockOptionsMathValidator } from '../src/ai/mas/stock-options/tools.js'
+import { StockOptionsMathValidator, StockOptionsToolRegistry } from '../src/ai/mas/stock-options/tools.js'
 import { STOCK_OPTIONS_TOOL_GRANTS, type StockOptionsBlackboard } from '../src/ai/mas/stock-options/types.js'
 import { CashEquityAnalysisService } from '../src/analysis/cash-equity-analysis.js'
 import { EquityAnalysisService } from '../src/analysis/equity-analysis.js'
@@ -970,5 +970,86 @@ describe('Phase 3: Isolated Stock F&O Options MAS & Pre-Routing', () => {
     expect(abstainedPe.decision.decision).toBe('NO_TRADE')
     expect(abstainedPe.decision.action).toBe('NONE')
     expect(abstainedPe.decision.reason).toContain('silent cash short conversion prohibited')
+  })
+
+  it('verifyFinalStockOptionTradePlan requires strike, resolves ATM fallback, and returns >= 1.5R continuation geometry on Gate 2 errors (omitted on Gate 1 hard vetoes)', async () => {
+    const validator = new StockOptionsMathValidator()
+    const bb = createBlackboardFixture({
+      symbol: 'COALINDIA',
+      maxOptionRiskPerTrade: undefined,
+      benchmark: { symbol: 'NIFTY', trend15m: 'BEARISH', rsi15m: 38, relativeStrength: -0.9 },
+      tf15m: {
+        timeframe: '15m',
+        price: 390.85,
+        vwap: 391.89,
+        rsi: 40.6,
+        support: 390.1,
+        resistance: 397.3,
+        atr14: 0.6,
+      },
+      tf5m: { timeframe: '5m', price: 390.85, vwap: 391.5, rsi: 39, atr14: 0.35 },
+      stockOptionChain: {
+        spotPrice: 390.85,
+        atmStrike: 390,
+        lotSize: 1350,
+        daysToExpiry: 25,
+        rows: [
+          {
+            strike: 390,
+            type: 'PE',
+            symbol: 'COALINDIA26DEC390PE',
+            ltp: 11.2,
+            bid: 11.0,
+            ask: 11.3,
+          },
+        ],
+      },
+    })
+
+    const judgeTools = StockOptionsToolRegistry.buildJudgeTools(bb, validator)
+    const verifyTool = judgeTools.find((t) => t.name === 'verifyFinalStockOptionTradePlan')!
+    expect(verifyTool.parameters.required).toContain('strike')
+
+    // Simulate LLM breakdown putting firstTarget = nearby intraday support (390.1) & omitting strike -> 0.35 R:R
+    const repairableRes = (await verifyTool.execute({
+      decision: 'BUY',
+      optionAction: 'BUY_PE',
+      setup: 'TRUE_BREAKOUT',
+      confidence: 80,
+      entry: 390.85,
+      stopLoss: 393.0, // 2.15 pts SL (~0.55%)
+      firstTarget: 390.1, // 0.75 pts -> 0.35 R:R
+    })) as {
+      valid: boolean
+      isHardRiskVeto: boolean
+      resolvedStrike: number | null
+      suggestedGeometry?: {
+        suggestedStrike: number | null
+        suggestedTargets: number[]
+        targetRiskRewardRatio: number
+      }
+    }
+
+    expect(repairableRes.valid).toBe(false)
+    expect(repairableRes.isHardRiskVeto).toBe(false)
+    expect(repairableRes.resolvedStrike).toBe(390)
+    expect(repairableRes.suggestedGeometry).toBeDefined()
+    expect(repairableRes.suggestedGeometry?.targetRiskRewardRatio).toBeGreaterThanOrEqual(1.5)
+    expect(repairableRes.suggestedGeometry?.suggestedTargets[0]).toBeLessThan(390.1)
+
+    // Gate 1 hard veto (confidence < 75) MUST NOT attach suggestedGeometry
+    const hardVetoRes = (await verifyTool.execute({
+      decision: 'BUY',
+      optionAction: 'BUY_PE',
+      strike: 390,
+      confidence: 65,
+      entry: 390.85,
+      stopLoss: 393.0,
+      firstTarget: 386.0,
+    })) as { valid: boolean; isHardRiskVeto: boolean; suggestedGeometry?: unknown }
+
+    expect(hardVetoRes.valid).toBe(false)
+    expect(hardVetoRes.isHardRiskVeto).toBe(true)
+    expect(hardVetoRes.suggestedGeometry).toBeUndefined()
   })
 })

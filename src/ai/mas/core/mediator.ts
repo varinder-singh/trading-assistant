@@ -94,7 +94,7 @@ export async function invokeProviderWithTools(
   temperature: number = 0.2
 ): Promise<LLMChatWithToolsResult> {
   if (typeof provider.chatWithTools === 'function') {
-    return provider.chatWithTools(messages, tools, { temperature, maxToolRoundtrips: 2 })
+    return provider.chatWithTools(messages, tools, { temperature, maxToolRoundtrips: 3 })
   }
   const text = await provider.chat(messages, { temperature })
   const estimatedInputTokens = Math.ceil(messages.reduce((sum, m) => sum + m.content.length, 0) / 4)

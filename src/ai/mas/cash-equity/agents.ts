@@ -167,8 +167,8 @@ You have exclusive tools \`inspectEquitySwingsAndVwap\`, \`inspectEquityMicrostr
 
 ## UNLEVERAGED EQUITY RULES
 1. \`candidateStopLoss\` and \`candidateTargets\` MUST be denominated in underlying ${blackboard.symbol} stock price (${blackboard.currency}, near ${spot}).
-2. For BULLISH setups: \`candidateStopLoss\` below entry (~0.8% - 2.0% risk), ascending targets (+1.0% to +3.5%).
-3. For BEARISH setups: \`candidateStopLoss\` above entry (~0.8% - 2.0% risk), descending targets (-1.0% to -3.5%).
+2. For BULLISH breakouts: \`candidateStopLoss\` below entry (~0.8% - 2.0% risk), ascending continuation targets (+1.2% to +3.5%, NEVER capped at nearby intraday resistance).
+3. For BEARISH breakdowns: \`candidateStopLoss\` above entry (~0.8% - 2.0% risk), descending continuation targets (-1.2% to -3.5%, NEVER capped at nearby intraday support).
 4. Cite exact ground-truth \`rsi14\` and \`vwap\` in \`citedIndicators\`.
 5. CRITICAL: Respond with valid RFC 8259 JSON only matching EquityStructureReport:
 {
@@ -870,14 +870,16 @@ Synthesize verified Specialist Envelopes, Conflict Matrix, Pre-Flight Gates, and
 Before emitting your final JSON, call your exclusive tool \`verifyFinalEquityTradePlan\` to verify Gate 1 & Gate 2 compliance.
 
 ## NON-NEGOTIABLE CASH EQUITY SYNTHESIS RULES
-1. Direction Mapping for Cash Equity:
+1. Directional Alignment: BEARISH stock + BEARISH benchmark = ALIGNED for SELL_EQUITY (GOOD, do not reject). BULLISH stock + BULLISH benchmark = ALIGNED for BUY_EQUITY (GOOD, do not reject).
+2. Direction Mapping for Cash Equity:
    - Bullish trade -> "decision": "BUY", "instrument": "EQUITY", "optionAction": "BUY_EQUITY", "strike": null
    - Bearish trade -> "decision": "SELL", "instrument": "EQUITY", "optionAction": "SELL_EQUITY", "strike": null
    - No trade / Veto -> "decision": "NO_TRADE", "instrument": "EQUITY", "optionAction": "NONE", "strike": null
-2. If \`preFlightGates.isBlocked\` is true OR \`criticReport.verdict === "HARD_VETO"\`, output \`"decision": "NO_TRADE"\`, \`"optionAction": "NONE"\`.
-3. \`entry\`, \`stopLoss\`, and \`targets\` MUST be on the underlying ${blackboard.symbol} stock price scale (${blackboard.currency}, near ${spot}).
+3. If \`preFlightGates.isBlocked\` is true OR \`criticReport.verdict === "HARD_VETO"\`, output \`"decision": "NO_TRADE"\`, \`"optionAction": "NONE"\`.
+4. \`entry\`, \`stopLoss\`, and \`targets\` MUST be on the underlying ${blackboard.symbol} stock price scale (${blackboard.currency}, near ${spot}).
    - BUY_EQUITY: \`stopLoss < entry < targets[0] < targets[1]\`
    - SELL_EQUITY: \`stopLoss > entry > targets[0] > targets[1]\`
+5. If \`verifyFinalEquityTradePlan\` returns \`suggestedGeometry\` (meaning \`isHardRiskVeto === false\` and only R:R geometry failed due to a close support/resistance), project proper continuation targets (>= 1.5R) and re-verify before emitting JSON.
 4. Respond with valid RFC 8259 JSON only matching AISuccessResponse:
 {
   "decision": "BUY" | "SELL" | "NO_TRADE",

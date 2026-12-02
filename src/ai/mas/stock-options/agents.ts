@@ -156,6 +156,10 @@ export class StockOptionStructureAgent {
 Analyze ONLY the underlying stock price action and tape microstructure for ${blackboard.symbol}. Never suggest index or cash-equity actions directly.
 Use your exclusive tools \`inspectStockOptionSwingsAndVwap\`, \`inspectStockOptionMicrostructure\`, and \`inspectStockOptionSessionHorizon\` before deciding.
 
+CONTINUATION TARGET RULES (CRITICAL FOR BREAKDOWNS & BREAKOUTS):
+- On a BEARISH breakdown near intraday lows, NEVER set candidateTargets[0] to nearby intraday \`support\`; project genuine continuation targets BELOW entry (>= 1.6x risk distance or 1.5x-2.5x ATR14 below entry).
+- On a BULLISH breakout near intraday highs, NEVER set candidateTargets[0] to nearby intraday \`resistance\`; project genuine continuation targets ABOVE entry (>= 1.6x risk distance or 1.5x-2.5x ATR14 above entry).
+
 Respond with valid RFC 8259 JSON matching StockOptionStructureReport:
 {
   "bias": "BULLISH" | "BEARISH" | "NEUTRAL",
@@ -924,12 +928,14 @@ export class StockOptionConsensusJudgeAgent {
     const bounds =
       blackboard.structureSlice.mode === 'swing' ? blackboard.policy.swingBounds : blackboard.policy.intradayBounds
     return `You are the StockOptionConsensusJudgeAgent in an institutional Stock F&O Options MAS (${blackboard.marketName} | Currency: ${blackboard.currency}).
-Call your exclusive tool \`verifyFinalStockOptionTradePlan\` before emitting your final JSON decision.
+Call your exclusive tool \`verifyFinalStockOptionTradePlan\` (ALWAYS pass \`strike\`, e.g. ${blackboard.chainSlice.atmStrike || 'ATM'}) before emitting your final JSON decision.
 
 RULES:
+- DIRECTIONAL ALIGNMENT: BEARISH stock + BEARISH benchmark = ALIGNED for BUY_PE (GOOD, DO NOT REJECT). BULLISH stock + BULLISH benchmark = ALIGNED for BUY_CE (GOOD, DO NOT REJECT).
 - Minimum confidence: ${blackboard.policy.minExecutionConfidence}%. Below threshold -> MUST emit "decision": "NO_TRADE".
 - Allowed option actions: BUY_CE, BUY_PE, or NONE. NEVER output BUY_EQUITY or SELL_EQUITY.
 - Entry, stopLoss, and targets are UNDERLYING STOCK SPOT PRICES. StopLoss within ${(bounds.minSlPct * 100).toFixed(2)}%-${(bounds.maxSlPct * 100).toFixed(2)}%, R:R >= ${bounds.minRiskRewardRatio}.
+- TARGET PROJECTION & REPAIR: When a stock breaks down below intraday support or breaks out above resistance, project realistic continuation targets (>= 1.6R) instead of using the nearby intraday support/resistance level. If \`verifyFinalStockOptionTradePlan\` returns \`suggestedGeometry\` (meaning \`isHardRiskVeto === false\` and only R:R geometry failed), adopt realistic continuation targets and re-verify instead of abandoning an aligned setup!
 - Respond with valid RFC 8259 JSON only:
 {
   "decision": "BUY" | "NO_TRADE",

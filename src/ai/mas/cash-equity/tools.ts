@@ -128,6 +128,48 @@ export class CashEquityMathValidator {
  * Supplies disjoint, options-free tool sets per Cash Equity agent role so equity analysis
  * remains pure across NSE and US Alpaca markets with zero F&O leakage.
  */
+/**
+ * Computes bounded, ATR-aware continuation stop-loss and targets (>= 1.6R) when an
+ * LLM Judge emits a Gate 2 R:R error on breakout/breakdown setups.
+ */
+function computeSuggestedEquityLevels(
+  blackboard: CashEquityBlackboard,
+  action: 'BUY_EQUITY' | 'SELL_EQUITY',
+  rawEntry: number,
+  rawStopLoss: number
+) {
+  const spot = blackboard.structureSlice.tf15m.price
+  const entry = rawEntry > 0 && !Number.isNaN(rawEntry) ? rawEntry : spot
+  const isShort = action === 'SELL_EQUITY'
+  const bounds =
+    blackboard.structureSlice.mode === 'swing' ? blackboard.policy.swingBounds : blackboard.policy.intradayBounds
+  const minSlDist = entry * Math.max(bounds.minSlPct, 0.005)
+  const maxSlDist = entry * bounds.maxSlPct
+  const atr = blackboard.structureSlice.tf15m.atr14 || entry * 0.008
+  const rawSlValid =
+    rawStopLoss > 0 && !Number.isNaN(rawStopLoss) && (isShort ? rawStopLoss > entry : rawStopLoss < entry)
+  const desiredSlDist = rawSlValid ? Math.abs(rawStopLoss - entry) : Math.max(atr * 1.5, entry * 0.008)
+  const boundedSlDist = Math.min(Math.max(desiredSlDist, minSlDist), maxSlDist)
+  const suggestedStopLoss = Number((isShort ? entry + boundedSlDist : entry - boundedSlDist).toFixed(2))
+
+  const maxTargetDist = entry * bounds.maxTargetPct
+  const t1Dist = Math.min(Math.max(boundedSlDist * 1.6, entry * 0.008), maxTargetDist)
+  const t2Dist = Math.min(Math.max(boundedSlDist * 2.4, t1Dist * 1.2), maxTargetDist)
+  const suggestedTargets = [
+    Number((isShort ? entry - t1Dist : entry + t1Dist).toFixed(2)),
+    Number((isShort ? entry - t2Dist : entry + t2Dist).toFixed(2)),
+  ]
+  const actualRr = boundedSlDist > 0 ? Number((t1Dist / boundedSlDist).toFixed(2)) : bounds.minRiskRewardRatio
+
+  return {
+    suggestedEntry: entry,
+    suggestedStopLoss,
+    suggestedTargets,
+    targetRiskRewardRatio: actualRr,
+    guidance: `Use continuation ${isShort ? 'downside' : 'upside'} targets (${suggestedTargets.join(', ')}) achieving ${actualRr}R and re-verify.`,
+  }
+}
+
 export class CashEquityToolRegistry {
   /**
    * Exclusive tools for EquityStructureAgent to inspect multi-timeframe stock price action,
@@ -404,9 +446,10 @@ export class CashEquityToolRegistry {
         },
         execute: (args) => {
           const validator = new CashEquityMathValidator(blackboard.policy)
+          const actionStr = String(args.optionAction || 'NONE') as AISuccessResponse['optionAction']
           const candidate: AISuccessResponse = {
             decision: String(args.decision || 'NO_TRADE') as AISuccessResponse['decision'],
-            optionAction: String(args.optionAction || 'NONE') as AISuccessResponse['optionAction'],
+            optionAction: actionStr,
             setup: String(args.setup || 'NONE') as AISuccessResponse['setup'],
             macroTrend: blackboard.structureSlice.tf15m.trend,
             instrument: 'EQUITY',
@@ -418,13 +461,30 @@ export class CashEquityToolRegistry {
             confidence: Number(args.confidence ?? 0),
             reason: 'Judge pre-emission verification',
           }
-          return validator.validateCandidatePlan({
+          const validation = validator.validateCandidatePlan({
             decision: candidate,
             spotPrice: blackboard.structureSlice.tf15m.price,
             mode: blackboard.structureSlice.mode,
             preFlightGates: blackboard.preFlightGates,
             criticVerdict: blackboard.criticEnvelope?.handoff.claim.verdict,
           })
+          const needsGeometry =
+            !validation.valid &&
+            !validation.isHardRiskVeto &&
+            (actionStr === 'BUY_EQUITY' || actionStr === 'SELL_EQUITY')
+          return {
+            ...validation,
+            ...(needsGeometry
+              ? {
+                  suggestedGeometry: computeSuggestedEquityLevels(
+                    blackboard,
+                    actionStr,
+                    candidate.entry,
+                    candidate.stopLoss
+                  ),
+                }
+              : {}),
+          }
         },
       },
     ]
