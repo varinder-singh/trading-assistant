@@ -20,6 +20,7 @@ import { getFnoLotSize } from '../data/instrument-classifier.js'
 import { universeBootstrapper } from '../data/universe-bootstrapper.js'
 import { analysisQueue } from './analysis-queue.js'
 import { createLogger } from '../utils/logger.js'
+import { parseOptionalPositiveNumber, resolveAssetRiskBudget } from './risk-budget.js'
 
 const logger = createLogger('SessionManager')
 
@@ -430,6 +431,11 @@ export class UserSession extends EventEmitter {
     const { tf15m: tf, aiDecision: decision, vix, agentType, optionsAnalysis } = analysisResult
     if (!decision || decision.optionAction === 'NONE') return
 
+    const profile = await userRepo.getUserProfileByUserId(this.userId)
+    if (profile) {
+      this.paperTrader.configurePool(profile)
+    }
+
     const type = decision.optionAction === 'BUY_CE' ? 'CE' : 'PE'
     const option = await getOptionToken(this.kc, this.watchedSymbol, decision.strike || 0, type)
     if (!option) return
@@ -475,6 +481,15 @@ export class UserSession extends EventEmitter {
     if (entryPrice >= calculatedTarget) {
       logger.warn(
         `⚠️ [UserSession] Entry BLOCKED: CMP ₹${entryPrice.toFixed(2)} has already reached or exceeded the target ₹${calculatedTarget.toFixed(2)}.`
+      )
+      return
+    }
+
+    const indexRiskBudget = resolveAssetRiskBudget(profile, 'INDEX_OPTION')
+    const estIndexLotRisk = (analysisResult.lotSize || 65) * Math.max(0, entryPrice - calculatedSl)
+    if (indexRiskBudget.maxRiskPerTrade !== null && estIndexLotRisk > indexRiskBudget.maxRiskPerTrade) {
+      logger.warn(
+        `🛑 [UserSession] Index Option ${option.symbol} 1-lot risk (₹${estIndexLotRisk.toFixed(2)}) exceeds user cap (₹${indexRiskBudget.maxRiskPerTrade}). Skipping.`
       )
       return
     }
@@ -773,7 +788,10 @@ export class UserSession extends EventEmitter {
           const result = await equityAnalysisService.analyzeCandidate(this.kc, cand.symbol, {
             stockOptionPreference: profile?.stockOptionPreference || 'PREFER_OPTIONS_IF_LISTED',
             equityHoldingMode: (profile?.equityHoldingMode as 'MIS' | 'CNC') || 'MIS',
-            equityRiskPerTrade: Number(profile?.equityRiskPerTrade) || 1500,
+            equityCapital: parseOptionalPositiveNumber(profile?.equityCapital),
+            equityRiskPerTrade: parseOptionalPositiveNumber(profile?.equityRiskPerTrade),
+            stockOptionsCapital: parseOptionalPositiveNumber(profile?.stockOptionsCapital),
+            stockOptionsRiskPerTrade: parseOptionalPositiveNumber(profile?.stockOptionsRiskPerTrade),
           })
 
           const isDirectionalDecision =
@@ -854,6 +872,10 @@ export class UserSession extends EventEmitter {
     }
 
     const side = isShort ? 'SELL' : 'BUY'
+    const profile = await userRepo.getUserProfileByUserId(this.userId)
+    if (profile) {
+      this.paperTrader.configurePool(profile)
+    }
     logger.info(`[UserSession] Executing Equity ${side} Trade for ${candidate.symbol} (${decision.holdingMode})...`)
     const livePrice = candidate.price && candidate.price > 0 ? candidate.price : decision.entryPrice
     const entryPrice = Math.abs(decision.entryPrice - livePrice) / livePrice > 0.02 ? livePrice : decision.entryPrice
@@ -964,12 +986,17 @@ export class UserSession extends EventEmitter {
       return
     }
 
+    const profile = await userRepo.getUserProfileByUserId(this.userId)
+    if (profile) {
+      this.paperTrader.configurePool(profile)
+    }
+
     const lotSize = option.lotSize || (await getFnoLotSize(this.kc, option.symbol)) || 1
-    const maxOptionRisk = Number(process.env.MAX_OPTION_RISK_PER_TRADE || 2000)
-    const optionRiskPct = Number(process.env.STOCK_OPTION_RISK_PCT || 0.20)
+    const { maxRiskPerTrade: maxOptionRisk } = resolveAssetRiskBudget(profile, 'STOCK_OPTION')
+    const optionRiskPct = Number(process.env.STOCK_OPTION_RISK_PCT || 0.2)
     const estimatedRisk = lotSize * entryPrice * optionRiskPct
 
-    if (estimatedRisk > maxOptionRisk && candidate) {
+    if (maxOptionRisk !== null && estimatedRisk > maxOptionRisk && candidate) {
       if (decision.action === 'BUY_PE') {
         logger.warn(
           `🛑 [UserSession] Option ${option.symbol} 1-lot risk (₹${estimatedRisk.toFixed(2)}) exceeds max risk cap (₹${maxOptionRisk}). Conversion of Put Option to naked cash short is PROHIBITED to prevent uncapped upside risk. Trade ABORTED.`

@@ -137,10 +137,17 @@ export interface EquityBenchmarkSlice {
   readonly omittedContextManifest: readonly string[]
 }
 
+export interface EquityDirectionalGateStatus {
+  readonly permitted: boolean
+  readonly reason: string | null
+}
+
 export interface CashEquityPreFlightGates {
   readonly isBlocked: boolean
   readonly blockReasons: readonly string[]
   readonly allowedActions: readonly CashEquityAction[]
+  readonly longGate: EquityDirectionalGateStatus
+  readonly shortGate: EquityDirectionalGateStatus
   readonly cautionNotes: readonly string[]
 }
 

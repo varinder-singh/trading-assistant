@@ -35,7 +35,7 @@ export interface StockOptionsPolicyConfig {
   readonly defaultMinDaysToExpiry: number
   readonly maxBidAskSpreadPct: number
   readonly defaultOptionStopLossPct: number
-  readonly defaultMaxOptionRiskPerTrade: number
+  readonly defaultMaxOptionRiskPerTrade: number | null
   readonly minRsi15mForPut: number
   readonly maxRsi15mForCall: number
   readonly minRsi5mForPut: number
@@ -52,7 +52,7 @@ export const DEFAULT_STOCK_OPTIONS_POLICY: StockOptionsPolicyConfig = Object.fre
   defaultMinDaysToExpiry: 1,
   maxBidAskSpreadPct: 12,
   defaultOptionStopLossPct: 0.2,
-  defaultMaxOptionRiskPerTrade: 2000,
+  defaultMaxOptionRiskPerTrade: null,
   minRsi15mForPut: 25,
   maxRsi15mForCall: 75,
   minRsi5mForPut: 20,
@@ -168,7 +168,7 @@ export interface StockOptionChainSlice {
   readonly minDaysToExpiry: number
   readonly isNearPhysicalSettlement: boolean
   readonly isInFnoBan: boolean
-  readonly maxOptionRiskPerTrade: number
+  readonly maxOptionRiskPerTrade: number | null
   readonly optionStopLossPct: number
   readonly pcr: number
   readonly marketFlow: string
@@ -204,10 +204,17 @@ export interface StockOptionBenchmarkSlice {
   readonly omittedContextManifest: readonly string[]
 }
 
+export interface DirectionalGateStatus {
+  readonly permitted: boolean
+  readonly reason: string | null
+}
+
 export interface StockOptionsPreFlightGates {
   readonly isBlocked: boolean
   readonly blockReasons: readonly string[]
   readonly allowedActions: readonly StockOptionAction[]
+  readonly callGate: DirectionalGateStatus
+  readonly putGate: DirectionalGateStatus
   readonly cautionNotes: readonly string[]
 }
 

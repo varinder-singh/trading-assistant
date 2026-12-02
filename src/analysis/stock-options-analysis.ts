@@ -10,6 +10,7 @@ import { LLMService } from '../ai/llm.js'
 import type { AISuccessResponse } from '../ai/types.js'
 import type { EquityAgentDecision } from '../ai/equity-agent.js'
 import { computeBidAskSpreadPct } from '../ai/mas/stock-options/blackboard.js'
+import { resolveAssetRiskBudget } from '../execution/risk-budget.js'
 import type { MarketId } from '../markets/types.js'
 import type { Candle } from '../types/analysis.js'
 import type { EquityAnalysisPipelineResult, UserEquityPreferences } from './equity-analysis.js'
@@ -30,7 +31,7 @@ export interface StockOptionsChainSnapshotInput {
   readonly minDaysToExpiry?: number | undefined
   readonly isNearPhysicalSettlement?: boolean | undefined
   readonly isInFnoBan?: boolean | undefined
-  readonly maxOptionRiskPerTrade?: number | undefined
+  readonly maxOptionRiskPerTrade?: number | null | undefined
   readonly optionStopLossPct?: number | undefined
   readonly pcr?: number | undefined
   readonly marketFlow?: string | undefined
@@ -214,13 +215,16 @@ export class StockOptionsAnalysisService {
     const atp = input.microstructure?.atp || mtf.tf15m.vwap
     const vix = input.volatility ?? { current: 15, change: 0, sentiment: 'normal' as const }
 
+    const stockOptionBudget = resolveAssetRiskBudget(input.userPreferences, 'STOCK_OPTION')
     const masInput: Record<string, unknown> = {
       symbol: input.symbol,
       marketId: input.marketId,
       mode: input.mode ?? 'intraday',
       isInFnoBan: input.isInFnoBan ?? input.optionChain?.isInFnoBan ?? false,
       maxOptionRiskPerTrade:
-        input.optionChain?.maxOptionRiskPerTrade ?? Number(process.env.MAX_OPTION_RISK_PER_TRADE || 2000),
+        input.optionChain?.maxOptionRiskPerTrade !== undefined
+          ? input.optionChain.maxOptionRiskPerTrade
+          : stockOptionBudget.maxRiskPerTrade,
       optionStopLossPct: input.optionChain?.optionStopLossPct ?? Number(process.env.STOCK_OPTION_RISK_PCT || 0.2),
       tf1h: mtf.tf1h,
       tf30m: mtf.tf30m,

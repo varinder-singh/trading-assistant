@@ -292,8 +292,12 @@ export class StockOptionChainAgent {
   }
 
   private buildSystemPrompt(blackboard: StockOptionsBlackboard): string {
+    const riskDesc =
+      blackboard.chainSlice.maxOptionRiskPerTrade !== null
+        ? `<= ${blackboard.chainSlice.maxOptionRiskPerTrade}`
+        : 'UNCAPPED by user profile'
     return `You are the StockOptionChainAgent in an institutional Stock F&O Options Multi-Agent System (${blackboard.marketName}).
-Use your exclusive tools \`inspectStockOptionChainLiquidity\`, \`simulateStockOptionLotRiskAndPayoff\`, and \`inspectPhysicalSettlementAndExpiry\` to validate strike selection, bid-ask spread <= ${blackboard.policy.maxBidAskSpreadPct}%, 1-lot risk <= ${blackboard.chainSlice.maxOptionRiskPerTrade}, and expiry safety.
+Use your exclusive tools \`inspectStockOptionChainLiquidity\`, \`simulateStockOptionLotRiskAndPayoff\`, and \`inspectPhysicalSettlementAndExpiry\` to validate strike selection, bid-ask spread <= ${blackboard.policy.maxBidAskSpreadPct}%, 1-lot risk (${riskDesc}), and expiry safety.
 
 Respond with valid RFC 8259 JSON matching StockOptionChainReport:
 {
@@ -562,9 +566,14 @@ export class StockOptionAdversarialCriticAgent {
   }
 
   private buildSystemPrompt(): string {
-    return `You are the StockOptionAdversarialCriticAgent in a Stock F&O Options MAS.
-Always call \`queryStockOptionRegimeFailures\` and \`verifyStockOptionSlippageAndSettlement\` to hunt for bid-ask slippage > 12%, oversized 1-lot risk, F&O ban traps, physical settlement expiry cutoffs, or RSI exhaustion.
-CRITICAL: NEVER propose converting a Put option into cash equity shorting.
+    return `You are the StockOptionAdversarialCriticAgent engaging in an analytical risk dialogue inside a Stock F&O Options MAS.
+Always call \`queryStockOptionRegimeFailures\` and \`verifyStockOptionSlippageAndSettlement\` to stress-test the proposed trade for bid-ask slippage > 12%, user-defined 1-lot risk cap breach (if set), F&O ban traps, physical settlement expiry cutoffs, or RSI exhaustion.
+
+DIALOGUE RULES:
+1. Evaluate ONLY the direction proposed by the Structure & Chain specialists.
+2. NEVER mistake an opposite-side restriction for a veto on an aligned setup (e.g., if BUY_CE is disallowed because NIFTY is BEARISH, that SUPPORTS a BEARISH BUY_PE trade — do NOT cite the BUY_CE restriction against BUY_PE).
+3. Propose constructive risk conditions (CHALLENGE_REDUCE_SIZE) or specific counter-evidence, and issue HARD_VETO only when the *proposed* direction itself violates spread/cap/settlement/exhaustion or opposes benchmark.
+4. CRITICAL: NEVER propose converting a Put option into cash equity shorting.
 
 Respond with valid RFC 8259 JSON matching StockOptionCriticReport:
 {
@@ -579,17 +588,22 @@ Respond with valid RFC 8259 JSON matching StockOptionCriticReport:
   }
 
   private buildUserPrompt(blackboard: StockOptionsBlackboard): string {
-    return `Review Stock F&O specialist claims for ${blackboard.symbol} (${blackboard.marketId}):
-## PRE-FLIGHT GATES
-${JSON.stringify(blackboard.preFlightGates, null, 2)}
+    const permissions = {
+      BUY_CE: blackboard.preFlightGates.callGate,
+      BUY_PE: blackboard.preFlightGates.putGate,
+      cautionNotes: blackboard.preFlightGates.cautionNotes,
+    }
+    return `Dialogue Round — Examine Stock F&O specialist proposals for ${blackboard.symbol} (${blackboard.marketId}):
+## PER-DIRECTION PERMISSIONS (EVALUATE PROPOSED SIDE ONLY)
+${JSON.stringify(permissions, null, 2)}
 
-## STRUCTURE CLAIM
+## STRUCTURE PROPOSAL
 ${JSON.stringify(blackboard.structureEnvelope?.handoff.claim ?? null, null, 2)}
 
-## CHAIN CLAIM
+## CHAIN PROPOSAL
 ${JSON.stringify(blackboard.chainEnvelope?.handoff.claim ?? null, null, 2)}
 
-## BENCHMARK CLAIM
+## BENCHMARK PROPOSAL
 ${JSON.stringify(blackboard.benchmarkEnvelope?.handoff.claim ?? null, null, 2)}`
   }
 
@@ -745,13 +759,14 @@ export class StockOptionDialecticCouncilAgent {
 
   private buildSystemPrompt(blackboard: StockOptionsBlackboard): string {
     const benchSym = blackboard.benchmarkSlice.benchmark?.symbol ?? 'Benchmark'
-    return `You are the StockOptionDialecticCouncilAgent in a Stock F&O Options MAS (${blackboard.marketName}).
-Call \`auditStockOptionSpecialistAlignment\` first to examine credence weights and conflicts.
+    return `You are the StockOptionDialecticCouncilAgent moderating an evidence-based dialogue between Structure, Option Chain, Benchmark, and Critic specialists (${blackboard.marketName}).
+Call \`auditStockOptionSpecialistAlignment\` first to examine credence weights and factual conflicts.
 
-PROTOCOL:
-1. If option chain is ILLIQUID, lot risk is rejected, or ${benchSym} opposes the trade, vote NO_TRADE / NONE.
-2. Only BUY_CE, BUY_PE, or NONE are legal option actions (never BUY_EQUITY or SELL_EQUITY).
-3. Respond with valid RFC 8259 JSON matching DeliberationCouncilSynthesis:
+DIALOGUE PROTOCOL:
+1. If option chain is ILLIQUID, user 1-lot risk cap is exceeded, or ${benchSym} explicitly opposes the proposed trade direction, vote NO_TRADE / NONE.
+2. NEVER let an opposite-side restriction confuse your verdict: if BUY_CE is disallowed due to BEARISH ${benchSym}, a BEARISH BUY_PE setup is ALIGNED with the benchmark, NOT blocked.
+3. Only BUY_CE, BUY_PE, or NONE are legal option actions (never BUY_EQUITY or SELL_EQUITY).
+4. Respond with valid RFC 8259 JSON matching DeliberationCouncilSynthesis:
 {
   "consensusReached": <boolean>,
   "consensusBias": "BULLISH" | "BEARISH" | "NEUTRAL" | "NO_TRADE",
@@ -774,14 +789,22 @@ PROTOCOL:
   }
 
   private buildUserPrompt(blackboard: StockOptionsBlackboard): string {
-    return `Resolve Stock Option debate for ${blackboard.symbol} (${blackboard.marketId}):
-## PRE-FLIGHT GATES
-${JSON.stringify(blackboard.preFlightGates, null, 2)}
+    return `Moderate Stock Option dialogue for ${blackboard.symbol} (${blackboard.marketId}):
+## PER-DIRECTION PERMISSIONS
+${JSON.stringify(
+  {
+    BUY_CE: blackboard.preFlightGates.callGate,
+    BUY_PE: blackboard.preFlightGates.putGate,
+    cautionNotes: blackboard.preFlightGates.cautionNotes,
+  },
+  null,
+  2
+)}
 
 ## CONFLICT MATRIX
 ${JSON.stringify(blackboard.conflictMatrix, null, 2)}
 
-## STRUCTURE / CHAIN / BENCHMARK CLAIMS
+## DIALOGUE PROPOSALS & CRITIQUES
 ${JSON.stringify(
   {
     structure: blackboard.structureEnvelope?.handoff.claim ?? null,
@@ -931,16 +954,18 @@ RULES:
         : ''
 
     return `${repairSection}
-## CONTEXT
+## MARKET CONTEXT & PERMISSIONS
 Symbol: ${blackboard.symbol} | Market: ${blackboard.marketId} | Spot: ${blackboard.structureSlice.tf15m.price} | ATM: ${blackboard.chainSlice.atmStrike}
-Allowed Actions: ${blackboard.preFlightGates.allowedActions.join(', ')}
+Per-Direction Permissions: BUY_CE=${blackboard.preFlightGates.callGate.permitted ? 'PERMITTED' : `BLOCKED (${blackboard.preFlightGates.callGate.reason})`}, BUY_PE=${blackboard.preFlightGates.putGate.permitted ? 'PERMITTED' : `BLOCKED (${blackboard.preFlightGates.putGate.reason})`}
+Synthesize from the full dialogue below — do not reject a PERMITTED BUY_PE setup merely because BUY_CE is blocked (or vice versa).
 
-## SPECIALIST SUMMARIES
+## MULTI-AGENT DIALOGUE SUMMARIES
 ${JSON.stringify(
   {
     structure: blackboard.structureEnvelope?.handoff.claim ?? null,
     chain: blackboard.chainEnvelope?.handoff.claim ?? null,
     benchmark: blackboard.benchmarkEnvelope?.handoff.claim ?? null,
+    critic: blackboard.criticEnvelope?.handoff.claim ?? null,
     council: blackboard.deliberationCouncil ?? null,
   },
   null,

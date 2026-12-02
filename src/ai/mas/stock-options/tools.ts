@@ -105,7 +105,7 @@ export class StockOptionsMathValidator {
 
     const oneLotRisk = matched.ltp > 0 ? chain.lotSize * matched.ltp * chain.optionStopLossPct : 0
     const lotRiskError =
-      oneLotRisk > chain.maxOptionRiskPerTrade
+      chain.maxOptionRiskPerTrade !== null && oneLotRisk > chain.maxOptionRiskPerTrade
         ? `LOT_RISK_EXCEEDED: 1-lot option risk (${oneLotRisk.toFixed(2)}) exceeds cap (${chain.maxOptionRiskPerTrade})`
         : null
 
@@ -319,6 +319,9 @@ export class StockOptionsToolRegistry {
           const estimatedOneLotRisk = Number((oneLotCost * c.optionStopLossPct).toFixed(2))
           const spreadPct = matched?.spreadPct ?? 0
 
+          const isRiskWithinCap =
+            c.maxOptionRiskPerTrade === null || premium <= 0 || estimatedOneLotRisk <= c.maxOptionRiskPerTrade
+
           return {
             strike: matched?.strike ?? strike,
             optionType: optType,
@@ -327,10 +330,8 @@ export class StockOptionsToolRegistry {
             spreadPct,
             oneLotCapital: oneLotCost,
             estimatedOneLotRisk,
-            maxOptionRiskPerTrade: c.maxOptionRiskPerTrade,
-            lotRiskApproved:
-              (premium <= 0 || estimatedOneLotRisk <= c.maxOptionRiskPerTrade) &&
-              spreadPct <= blackboard.policy.maxBidAskSpreadPct,
+            maxOptionRiskPerTrade: c.maxOptionRiskPerTrade ?? 'UNCAPPED_USER_PROFILE',
+            lotRiskApproved: isRiskWithinCap && spreadPct <= blackboard.policy.maxBidAskSpreadPct,
           }
         },
       },
@@ -423,12 +424,15 @@ export class StockOptionsToolRegistry {
     return [
       {
         name: 'queryStockOptionRegimeFailures',
-        description: 'Reads tagged memory warnings and pre-flight gate blocks for this stock option regime.',
+        description: 'Reads tagged memory warnings and per-direction permissions (BUY_CE vs BUY_PE) for this setup.',
         parameters: { type: 'object', properties: {} },
         execute: () => ({
           memoryData: blackboard.memoryContextTagged.value,
           trustLabel: blackboard.memoryContextTagged.trustLabel,
-          preFlightBlockReasons: blackboard.preFlightGates.blockReasons,
+          directionalPermissions: {
+            BUY_CE: blackboard.preFlightGates.callGate,
+            BUY_PE: blackboard.preFlightGates.putGate,
+          },
           preFlightCautionNotes: blackboard.preFlightGates.cautionNotes,
         }),
       },
@@ -457,13 +461,15 @@ export class StockOptionsToolRegistry {
               ? s.tf15m.rsi14 < blackboard.policy.minRsi15mForPut || s.tf5m.rsi14 < blackboard.policy.minRsi5mForPut
               : s.tf15m.rsi14 > blackboard.policy.maxRsi15mForCall || s.tf5m.rsi14 > blackboard.policy.maxRsi5mForCall
 
+          const riskWithinCap = c.maxOptionRiskPerTrade === null || oneLotRisk <= c.maxOptionRiskPerTrade
+
           return {
             proposedAction: action,
             strike,
             spreadPct,
             maxBidAskSpreadPct: blackboard.policy.maxBidAskSpreadPct,
             oneLotRisk: Number(oneLotRisk.toFixed(2)),
-            maxOptionRiskPerTrade: c.maxOptionRiskPerTrade,
+            maxOptionRiskPerTrade: c.maxOptionRiskPerTrade ?? 'UNCAPPED_USER_PROFILE',
             isNearPhysicalSettlement: c.isNearPhysicalSettlement,
             isInFnoBan: c.isInFnoBan,
             rsiExhausted,
@@ -472,7 +478,7 @@ export class StockOptionsToolRegistry {
               !c.isInFnoBan &&
               !rsiExhausted &&
               spreadPct <= blackboard.policy.maxBidAskSpreadPct &&
-              oneLotRisk <= c.maxOptionRiskPerTrade,
+              riskWithinCap,
           }
         },
       },

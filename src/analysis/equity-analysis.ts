@@ -22,7 +22,10 @@ export interface EquityAnalysisPipelineResult {
 export interface UserEquityPreferences {
   stockOptionPreference?: string
   equityHoldingMode?: 'MIS' | 'CNC'
-  equityRiskPerTrade?: number
+  equityCapital?: number | null
+  equityRiskPerTrade?: number | null
+  stockOptionsCapital?: number | null
+  stockOptionsRiskPerTrade?: number | null
 }
 
 /**

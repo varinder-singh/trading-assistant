@@ -5,6 +5,7 @@ import { equityAnalysisService } from '@core/analysis/equity-analysis.js'
 import { serverSupabaseUser } from '#supabase/server'
 import { userRepo, analysisSnapshotRepo } from '@core/db/repositories/container.js'
 import { sessionManager } from '@core/execution/session-manager.js'
+import { parseOptionalPositiveNumber } from '@core/execution/risk-budget.js'
 import { isMarketOpen } from '@core/utils/market-hours.js'
 import { decryptSecret } from '@core/utils/crypto.js'
 
@@ -38,6 +39,9 @@ export default defineEventHandler(async (event) => {
   )
   const kc = userSession.kc
   const paperTrader = userSession.paperTrader
+  if (profile) {
+    paperTrader.configurePool(profile)
+  }
 
   const body = await readBody(event)
   const { symbol, mode } = body
@@ -63,7 +67,10 @@ export default defineEventHandler(async (event) => {
       const equityResult = await equityAnalysisService.analyzeCandidate(kc, symbol, {
         stockOptionPreference: profile?.stockOptionPreference || 'PREFER_OPTIONS_IF_LISTED',
         equityHoldingMode: (profile?.equityHoldingMode as 'MIS' | 'CNC') || 'MIS',
-        equityRiskPerTrade: Number(profile?.equityRiskPerTrade) || 1500,
+        equityCapital: parseOptionalPositiveNumber(profile?.equityCapital),
+        equityRiskPerTrade: parseOptionalPositiveNumber(profile?.equityRiskPerTrade),
+        stockOptionsCapital: parseOptionalPositiveNumber(profile?.stockOptionsCapital),
+        stockOptionsRiskPerTrade: parseOptionalPositiveNumber(profile?.stockOptionsRiskPerTrade),
       })
 
       const { decision } = equityResult

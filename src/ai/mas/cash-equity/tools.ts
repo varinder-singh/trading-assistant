@@ -284,12 +284,16 @@ export class CashEquityToolRegistry {
     return [
       {
         name: 'queryEquityRegimeFailures',
-        description: 'Returns untrusted episodic memory context and pre-flight gate warnings for cash equity setups.',
+        description:
+          'Returns untrusted episodic memory context and per-direction permissions (BUY_EQUITY vs SELL_EQUITY).',
         parameters: { type: 'object', properties: {} },
         execute: () => ({
           memoryData: blackboard.memoryContextTagged.value,
           trustLabel: blackboard.memoryContextTagged.trustLabel,
-          preFlightBlockReasons: blackboard.preFlightGates.blockReasons,
+          directionalPermissions: {
+            BUY_EQUITY: blackboard.preFlightGates.longGate,
+            SELL_EQUITY: blackboard.preFlightGates.shortGate,
+          },
           preFlightCautionNotes: blackboard.preFlightGates.cautionNotes,
         }),
       },

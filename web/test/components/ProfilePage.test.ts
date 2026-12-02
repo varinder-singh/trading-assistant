@@ -245,4 +245,35 @@ describe('ProfilePage.vue', () => {
       method: 'DELETE',
     })
   })
+
+  it('saves per-asset-class capital allocation & max-loss limits and sends null when max loss is left blank (100% capital risk)', async () => {
+    const wrapper = mount(ProfilePage, {
+      global: {
+        stubs: {
+          NuxtLink: { template: '<a><slot /></a>' },
+        },
+      },
+    })
+    await flushPromises()
+
+    await wrapper.find('[data-test="index-options-capital-input"]').setValue('100000')
+    await wrapper.find('[data-test="index-options-risk-input"]').setValue('5000')
+    await wrapper.find('[data-test="equity-capital-input"]').setValue('50000')
+    await wrapper.find('[data-test="equity-risk-input"]').setValue('')
+    await wrapper.find('[data-test="stock-options-capital-input"]').setValue('40000')
+    await wrapper.find('[data-test="stock-options-risk-input"]').setValue('')
+
+    await wrapper.find('form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(mockPutPayloads).toHaveLength(1)
+    expect(mockPutPayloads[0]).toMatchObject({
+      indexOptionsCapital: 100000,
+      indexOptionsRiskPerTrade: 5000,
+      equityCapital: 50000,
+      equityRiskPerTrade: null,
+      stockOptionsCapital: 40000,
+      stockOptionsRiskPerTrade: null,
+    })
+  })
 })

@@ -16,7 +16,12 @@ export class UserRepository {
         'allowedUniverses',
         'stockOptionPreference',
         'equityHoldingMode',
+        'indexOptionsCapital',
+        'equityCapital',
+        'stockOptionsCapital',
+        'indexOptionsRiskPerTrade',
         'equityRiskPerTrade',
+        'stockOptionsRiskPerTrade',
         'maxActivePositions',
         'maxIndexPositions',
         'maxDailyTrades',
@@ -153,7 +158,12 @@ export class UserRepository {
       allowedUniverses?: string
       stockOptionPreference?: string
       equityHoldingMode?: string
-      equityRiskPerTrade?: number
+      indexOptionsCapital?: number | null
+      equityCapital?: number | null
+      stockOptionsCapital?: number | null
+      indexOptionsRiskPerTrade?: number | null
+      equityRiskPerTrade?: number | null
+      stockOptionsRiskPerTrade?: number | null
       maxActivePositions?: number
       maxIndexPositions?: number
       maxDailyTrades?: number
@@ -162,6 +172,8 @@ export class UserRepository {
       alpacaTradingMode?: string
     }
   ) {
+    const serializeOptNum = (v: number | null) => (v === null ? null : v.toString())
+
     await this.db
       .updateTable('profiles')
       .set({
@@ -170,8 +182,23 @@ export class UserRepository {
           ? { stockOptionPreference: preferences.stockOptionPreference }
           : {}),
         ...(preferences.equityHoldingMode !== undefined ? { equityHoldingMode: preferences.equityHoldingMode } : {}),
+        ...(preferences.indexOptionsCapital !== undefined
+          ? { indexOptionsCapital: serializeOptNum(preferences.indexOptionsCapital) }
+          : {}),
+        ...(preferences.equityCapital !== undefined
+          ? { equityCapital: serializeOptNum(preferences.equityCapital) }
+          : {}),
+        ...(preferences.stockOptionsCapital !== undefined
+          ? { stockOptionsCapital: serializeOptNum(preferences.stockOptionsCapital) }
+          : {}),
+        ...(preferences.indexOptionsRiskPerTrade !== undefined
+          ? { indexOptionsRiskPerTrade: serializeOptNum(preferences.indexOptionsRiskPerTrade) }
+          : {}),
         ...(preferences.equityRiskPerTrade !== undefined
-          ? { equityRiskPerTrade: preferences.equityRiskPerTrade.toString() }
+          ? { equityRiskPerTrade: serializeOptNum(preferences.equityRiskPerTrade) }
+          : {}),
+        ...(preferences.stockOptionsRiskPerTrade !== undefined
+          ? { stockOptionsRiskPerTrade: serializeOptNum(preferences.stockOptionsRiskPerTrade) }
           : {}),
         ...(preferences.maxActivePositions !== undefined ? { maxActivePositions: preferences.maxActivePositions } : {}),
         ...(preferences.maxIndexPositions !== undefined ? { maxIndexPositions: preferences.maxIndexPositions } : {}),

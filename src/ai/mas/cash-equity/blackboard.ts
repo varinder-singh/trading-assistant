@@ -125,12 +125,13 @@ export class CashEquityBlackboardScoper {
     const vixCurrent = Number(vix.current ?? volConfig.baseline)
 
     if (vixCurrent > volConfig.circuitBreakerThreshold) {
+      const vixReason = `${volConfig.name} (${vixCurrent.toFixed(2)}) exceeds ${market.id} circuit breaker (${volConfig.circuitBreakerThreshold})`
       return Object.freeze({
         isBlocked: true,
-        blockReasons: [
-          `${volConfig.name} (${vixCurrent.toFixed(2)}) exceeds ${market.id} circuit breaker (${volConfig.circuitBreakerThreshold})`,
-        ],
+        blockReasons: [vixReason],
         allowedActions: Object.freeze(['NONE' as const]),
+        longGate: Object.freeze({ permitted: false, reason: vixReason }),
+        shortGate: Object.freeze({ permitted: false, reason: vixReason }),
         cautionNotes: [],
       })
     }
@@ -154,6 +155,14 @@ export class CashEquityBlackboardScoper {
       isBlocked: allowedActions.length === 1 && allowedActions[0] === 'NONE',
       blockReasons: Object.freeze([...blocks.longBlocks, ...blocks.shortBlocks]),
       allowedActions,
+      longGate: Object.freeze({
+        permitted: allowLong,
+        reason: allowLong ? null : blocks.longBlocks.join('; '),
+      }),
+      shortGate: Object.freeze({
+        permitted: allowShort,
+        reason: allowShort ? null : blocks.shortBlocks.join('; '),
+      }),
       cautionNotes,
     })
   }

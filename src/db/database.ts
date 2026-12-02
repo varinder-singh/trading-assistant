@@ -13,7 +13,12 @@ export interface ProfilesTable {
   allowedUniverses?: string | null
   stockOptionPreference?: 'PREFER_OPTIONS_IF_LISTED' | 'EQUITY_ONLY' | 'OPTIONS_ONLY' | string | null
   equityHoldingMode?: 'MIS' | 'CNC' | string | null
+  indexOptionsCapital?: string | number | null
+  equityCapital?: string | number | null
+  stockOptionsCapital?: string | number | null
+  indexOptionsRiskPerTrade?: string | number | null
   equityRiskPerTrade?: string | number | null
+  stockOptionsRiskPerTrade?: string | number | null
   maxActivePositions?: number | null
   maxIndexPositions?: number | null
   maxDailyTrades?: number | null

@@ -1,5 +1,6 @@
 import { serverSupabaseUser } from '#supabase/server'
 import { db } from '@core/db/database.js'
+import { parseOptionalPositiveNumber } from '@core/execution/risk-budget.js'
 import { encryptSecret } from '@core/utils/crypto.js'
 import { sessionManager } from '@core/execution/session-manager.js'
 
@@ -23,7 +24,12 @@ export default defineEventHandler(async (event) => {
     allowedUniverses,
     stockOptionPreference,
     equityHoldingMode,
+    indexOptionsCapital,
+    equityCapital,
+    stockOptionsCapital,
+    indexOptionsRiskPerTrade,
     equityRiskPerTrade,
+    stockOptionsRiskPerTrade,
     maxActivePositions,
     maxIndexPositions,
     maxDailyTrades,
@@ -49,10 +55,24 @@ export default defineEventHandler(async (event) => {
     if (typeof fullName === 'string' && fullName.trim().length > 0) {
       profileUpdates.fullName = fullName.trim()
     }
+    const serializeOptNumber = (val: unknown) => {
+      const parsed = parseOptionalPositiveNumber(val)
+      return parsed === null ? null : String(parsed)
+    }
+
     if (allowedUniverses !== undefined) profileUpdates.allowedUniverses = allowedUniverses
     if (stockOptionPreference !== undefined) profileUpdates.stockOptionPreference = stockOptionPreference
     if (equityHoldingMode !== undefined) profileUpdates.equityHoldingMode = equityHoldingMode
-    if (equityRiskPerTrade !== undefined) profileUpdates.equityRiskPerTrade = String(equityRiskPerTrade)
+    if (indexOptionsCapital !== undefined) profileUpdates.indexOptionsCapital = serializeOptNumber(indexOptionsCapital)
+    if (equityCapital !== undefined) profileUpdates.equityCapital = serializeOptNumber(equityCapital)
+    if (stockOptionsCapital !== undefined) profileUpdates.stockOptionsCapital = serializeOptNumber(stockOptionsCapital)
+    if (indexOptionsRiskPerTrade !== undefined) {
+      profileUpdates.indexOptionsRiskPerTrade = serializeOptNumber(indexOptionsRiskPerTrade)
+    }
+    if (equityRiskPerTrade !== undefined) profileUpdates.equityRiskPerTrade = serializeOptNumber(equityRiskPerTrade)
+    if (stockOptionsRiskPerTrade !== undefined) {
+      profileUpdates.stockOptionsRiskPerTrade = serializeOptNumber(stockOptionsRiskPerTrade)
+    }
     if (maxActivePositions !== undefined) profileUpdates.maxActivePositions = Number(maxActivePositions)
     if (maxIndexPositions !== undefined) profileUpdates.maxIndexPositions = Number(maxIndexPositions)
     if (maxDailyTrades !== undefined) profileUpdates.maxDailyTrades = Number(maxDailyTrades)
@@ -93,6 +113,12 @@ export default defineEventHandler(async (event) => {
           maxActivePositions: profileUpdates.maxActivePositions,
           maxIndexPositions: profileUpdates.maxIndexPositions,
           maxDailyTrades: profileUpdates.maxDailyTrades,
+          indexOptionsCapital: profileUpdates.indexOptionsCapital,
+          equityCapital: profileUpdates.equityCapital,
+          stockOptionsCapital: profileUpdates.stockOptionsCapital,
+          indexOptionsRiskPerTrade: profileUpdates.indexOptionsRiskPerTrade,
+          equityRiskPerTrade: profileUpdates.equityRiskPerTrade,
+          stockOptionsRiskPerTrade: profileUpdates.stockOptionsRiskPerTrade,
         })
       }
     }

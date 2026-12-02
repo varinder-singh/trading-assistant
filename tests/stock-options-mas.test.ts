@@ -251,12 +251,16 @@ describe('Phase 3: Isolated Stock F&O Options MAS & Pre-Routing', () => {
     )
     expect(bullBenchBlocksPut.allowedActions).not.toContain('BUY_PE')
     expect(bullBenchBlocksPut.allowedActions).toContain('BUY_CE')
+    expect(bullBenchBlocksPut.callGate).toEqual({ permitted: true, reason: null })
+    expect(bullBenchBlocksPut.putGate.permitted).toBe(false)
 
     const bearBenchBlocksCall = scoper.computePreFlightGates(
       createSampleStockOptionInput({ benchmark: { symbol: 'NIFTY', trend15m: 'BEARISH' } })
     )
     expect(bearBenchBlocksCall.allowedActions).not.toContain('BUY_CE')
     expect(bearBenchBlocksCall.allowedActions).toContain('BUY_PE')
+    expect(bearBenchBlocksCall.callGate.permitted).toBe(false)
+    expect(bearBenchBlocksCall.putGate).toEqual({ permitted: true, reason: null })
 
     const exhaustedCall = scoper.computePreFlightGates(
       createSampleStockOptionInput({ tf15m: { price: 2900, rsi: 76 } })
@@ -346,6 +350,30 @@ describe('Phase 3: Isolated Stock F&O Options MAS & Pre-Routing', () => {
     expect(riskCheck.valid).toBe(false)
     expect(riskCheck.errors.some((e) => e.includes('ILLIQUID_SPREAD'))).toBe(true)
     expect(riskCheck.errors.some((e) => e.includes('LOT_RISK_EXCEEDED'))).toBe(true)
+
+    // Without an explicit user maxOptionRiskPerTrade, a ₹6,000 1-lot monthly option is NOT killed by a hardcoded ₹2,000 cap
+    const uncappedUserBb = createBlackboardFixture({
+      lotSize: 500,
+      maxOptionRiskPerTrade: undefined,
+      stockOptionChain: {
+        spotPrice: 2900,
+        atmStrike: 2900,
+        lotSize: 500,
+        daysToExpiry: 25,
+        rows: [
+          {
+            strike: 2900,
+            type: 'CE',
+            symbol: 'RELIANCE26DEC2900CE',
+            ltp: 60, // 1-lot risk = 500 * 60 * 0.2 = 6000
+            bid: 59.5,
+            ask: 60.2, // Tight spread
+          },
+        ],
+      },
+    })
+    expect(uncappedUserBb.chainSlice.maxOptionRiskPerTrade).toBeNull()
+    expect(validator.validateCandidatePlan(validShapeCandidate, uncappedUserBb).valid).toBe(true)
 
     expect(validator.validateCandidatePlan(validShapeCandidate, bb).valid).toBe(true)
   })

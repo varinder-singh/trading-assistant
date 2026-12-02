@@ -40,6 +40,13 @@ import {
 } from './expiry-risk-profile.js'
 
 import { createLogger } from '../utils/logger.js'
+import {
+  parseOptionalPositiveNumber,
+  resolveAssetRiskBudget,
+  type AssetCapitalClass,
+  type AssetRiskBudget,
+  type UserCapitalProfile,
+} from './risk-budget.js'
 
 const logger = createLogger('PaperTrader')
 export class PaperTrader extends EventEmitter {
@@ -71,6 +78,12 @@ export class PaperTrader extends EventEmitter {
 
   private kiteOrderService: KiteOrderService | null = null
   public tradeMode: 'PAPER' | 'REAL' = 'PAPER'
+  private indexOptionsCapital: number | null = null
+  private equityCapital: number | null = null
+  private stockOptionsCapital: number | null = null
+  private indexOptionsRiskPerTrade: number | null = null
+  private equityRiskPerTrade: number | null = null
+  private stockOptionsRiskPerTrade: number | null = null
 
   constructor(
     private readonly userId: string,
@@ -83,15 +96,17 @@ export class PaperTrader extends EventEmitter {
   }
 
   /**
-   * Dynamically updates the user's position & trade pool allocation from their Profile settings.
-   * Ensures NIFTY index slots and stock slots stay balanced according to user preferences.
+   * Dynamically updates the user's position pool, allocated capital, and per-trade risk caps from
+   * their Profile settings mid-session so capital/risk changes take effect on the very next trade.
    */
-  public configurePool(config: {
-    maxActivePositions?: number | null | undefined
-    maxIndexPositions?: number | null | undefined
-    maxDailyTrades?: number | null | undefined
-    maxEntriesPer30mWindow?: number | null | undefined
-  }): void {
+  public configurePool(
+    config: {
+      maxActivePositions?: number | null | undefined
+      maxIndexPositions?: number | null | undefined
+      maxDailyTrades?: number | null | undefined
+      maxEntriesPer30mWindow?: number | null | undefined
+    } & UserCapitalProfile
+  ): void {
     if (config.maxActivePositions && config.maxActivePositions > 0) {
       this.maxConcurrentPositions = Number(config.maxActivePositions)
     }
@@ -104,6 +119,51 @@ export class PaperTrader extends EventEmitter {
     if (config.maxEntriesPer30mWindow && config.maxEntriesPer30mWindow > 0) {
       this.maxEntriesPer30mWindow = Number(config.maxEntriesPer30mWindow)
     }
+    if (config.indexOptionsCapital !== undefined) {
+      this.indexOptionsCapital = parseOptionalPositiveNumber(config.indexOptionsCapital)
+    }
+    if (config.equityCapital !== undefined) {
+      this.equityCapital = parseOptionalPositiveNumber(config.equityCapital)
+    }
+    if (config.stockOptionsCapital !== undefined) {
+      this.stockOptionsCapital = parseOptionalPositiveNumber(config.stockOptionsCapital)
+    }
+    if (config.indexOptionsRiskPerTrade !== undefined) {
+      this.indexOptionsRiskPerTrade = parseOptionalPositiveNumber(config.indexOptionsRiskPerTrade)
+    }
+    if (config.equityRiskPerTrade !== undefined) {
+      this.equityRiskPerTrade = parseOptionalPositiveNumber(config.equityRiskPerTrade)
+    }
+    if (config.stockOptionsRiskPerTrade !== undefined) {
+      this.stockOptionsRiskPerTrade = parseOptionalPositiveNumber(config.stockOptionsRiskPerTrade)
+    }
+  }
+
+  /**
+   * Returns total notional capital currently deployed across open positions in a single asset class.
+   */
+  public getDeployedCapital(assetClass: AssetCapitalClass): number {
+    return this.getAllPositions()
+      .filter((pos) => (pos.assetClass ?? 'INDEX_OPTION') === assetClass)
+      .reduce((sum, pos) => sum + pos.quantity * pos.avgEntryPrice, 0)
+  }
+
+  /**
+   * Resolves the active capital allocation and max per-trade risk budget for an asset class
+   * from live user profile settings (defaulting missing per-trade risk to 100% of allocated capital).
+   */
+  public getAssetRiskBudget(assetClass: AssetCapitalClass): AssetRiskBudget {
+    return resolveAssetRiskBudget(
+      {
+        indexOptionsCapital: this.indexOptionsCapital,
+        equityCapital: this.equityCapital,
+        stockOptionsCapital: this.stockOptionsCapital,
+        indexOptionsRiskPerTrade: this.indexOptionsRiskPerTrade,
+        equityRiskPerTrade: this.equityRiskPerTrade,
+        stockOptionsRiskPerTrade: this.stockOptionsRiskPerTrade,
+      },
+      assetClass
+    )
   }
 
   public clearVelocityTracker(): void {
@@ -577,6 +637,8 @@ export class PaperTrader extends EventEmitter {
         const validation = this.validateBuyOrder(params)
         if (!validation.valid) return { success: false, error: validation.error }
         params.quantity = this.calculateBuyQuantity(params)
+        const capitalCheck = this.validateAllocatedCapital(params)
+        if (!capitalCheck.valid) return { success: false, error: capitalCheck.error }
         this.todayTradeCount++
         this.recentEntryTimestamps.push(Date.now())
       } else {
@@ -842,12 +904,42 @@ export class PaperTrader extends EventEmitter {
     return 1
   }
 
+  private validateAllocatedCapital(params: {
+    symbol: string
+    quantity: number
+    price: number
+    context?: TradeContext | undefined
+  }): { valid: boolean; error?: string | undefined } {
+    const assetClass: AssetCapitalClass = (params.context?.assetClass as AssetCapitalClass | undefined) ?? 'INDEX_OPTION'
+    const budget = this.getAssetRiskBudget(assetClass)
+    if (budget.allocatedCapital === null) return { valid: true }
+
+    const deployed = this.getDeployedCapital(assetClass)
+    const remaining = Math.max(0, budget.allocatedCapital - deployed)
+    const orderNotional = params.quantity * params.price
+    if (orderNotional <= remaining) return { valid: true }
+
+    logger.info(
+      `❌ [PAPER TRADE] Capital allocation exceeded for ${assetClass} (${params.symbol}): order ₹${orderNotional.toFixed(0)} > remaining ₹${remaining.toFixed(0)} (deployed ₹${deployed.toFixed(0)} / ₹${budget.allocatedCapital.toFixed(0)}).`
+    )
+    return { valid: false, error: `Allocated capital limit exceeded for ${assetClass}` }
+  }
+
   private calculateEquityQuantity(price?: number, context?: TradeContext): number {
-    const riskBudget = Number(process.env.EQUITY_RISK_PER_TRADE || 1500)
+    const budget = this.getAssetRiskBudget('EQUITY')
+    const fallbackBudget = parseOptionalPositiveNumber(process.env.EQUITY_RISK_PER_TRADE) ?? 1500
+    const riskBudget = budget.maxRiskPerTrade ?? fallbackBudget
     const entry = price || 1
     const sl = context?.aiStopLoss || entry * 0.98
     const slDistance = Math.max(Math.abs(entry - sl), entry * 0.005)
-    const qty = Math.max(1, Math.floor(riskBudget / slDistance))
+    let qty = Math.max(1, Math.floor(riskBudget / slDistance))
+    if (budget.allocatedCapital !== null && entry > 0) {
+      const remaining = Math.max(0, budget.allocatedCapital - this.getDeployedCapital('EQUITY'))
+      const maxAffordable = Math.floor(remaining / entry)
+      if (qty * entry > remaining && maxAffordable >= 1) {
+        qty = maxAffordable
+      }
+    }
     logger.info(
       `⚖️ [Equity Sizing] Risk Budget: ₹${riskBudget}, SL Distance: ₹${slDistance.toFixed(2)} -> Buying ${qty} shares.`
     )

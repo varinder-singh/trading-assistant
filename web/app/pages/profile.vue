@@ -25,7 +25,12 @@ const allowEquity = ref(true)
 const allowStockOptions = ref(true)
 const stockOptionPreference = ref('PREFER_OPTIONS_IF_LISTED')
 const equityHoldingMode = ref<'MIS' | 'CNC'>('MIS')
-const equityRiskPerTrade = ref(1500)
+const indexOptionsCapital = ref<number | null>(null)
+const indexOptionsRiskPerTrade = ref<number | null>(null)
+const equityCapital = ref<number | null>(null)
+const equityRiskPerTrade = ref<number | null>(null)
+const stockOptionsCapital = ref<number | null>(null)
+const stockOptionsRiskPerTrade = ref<number | null>(null)
 const maxActivePositions = ref(10)
 const maxIndexPositions = ref(2)
 const maxDailyTrades = ref(30)
@@ -68,9 +73,19 @@ const fetchProfile = async () => {
         allowEquity.value = data.allowedUniverses.includes('EQUITY')
         allowStockOptions.value = data.allowedUniverses.includes('STOCK_OPTIONS')
       }
+      const parseOptNum = (v: unknown): number | null => {
+        if (v === null || v === undefined || v === '') return null
+        const n = Number(v)
+        return Number.isFinite(n) && n > 0 ? n : null
+      }
       if (data.stockOptionPreference) stockOptionPreference.value = data.stockOptionPreference
       if (data.equityHoldingMode) equityHoldingMode.value = data.equityHoldingMode
-      if (data.equityRiskPerTrade) equityRiskPerTrade.value = Number(data.equityRiskPerTrade) || 1500
+      indexOptionsCapital.value = parseOptNum(data.indexOptionsCapital)
+      indexOptionsRiskPerTrade.value = parseOptNum(data.indexOptionsRiskPerTrade)
+      equityCapital.value = parseOptNum(data.equityCapital)
+      equityRiskPerTrade.value = parseOptNum(data.equityRiskPerTrade)
+      stockOptionsCapital.value = parseOptNum(data.stockOptionsCapital)
+      stockOptionsRiskPerTrade.value = parseOptNum(data.stockOptionsRiskPerTrade)
       if (data.maxActivePositions !== undefined && data.maxActivePositions !== null) {
         maxActivePositions.value = Number(data.maxActivePositions) || 10
       }
@@ -148,12 +163,23 @@ const saveProfile = async () => {
     if (allowEquity.value) universes.push('EQUITY')
     if (allowStockOptions.value) universes.push('STOCK_OPTIONS')
 
+    const toOptNum = (v: unknown): number | null => {
+      if (v === null || v === undefined || v === '') return null
+      const n = Number(v)
+      return Number.isFinite(n) && n > 0 ? n : null
+    }
+
     const payload: any = {
       ...(fullName.value && fullName.value.trim().length > 0 ? { fullName: fullName.value.trim() } : {}),
       allowedUniverses: universes.join(','),
       stockOptionPreference: stockOptionPreference.value,
       equityHoldingMode: equityHoldingMode.value,
-      equityRiskPerTrade: Number(equityRiskPerTrade.value) || 1500,
+      indexOptionsCapital: toOptNum(indexOptionsCapital.value),
+      indexOptionsRiskPerTrade: toOptNum(indexOptionsRiskPerTrade.value),
+      equityCapital: toOptNum(equityCapital.value),
+      equityRiskPerTrade: toOptNum(equityRiskPerTrade.value),
+      stockOptionsCapital: toOptNum(stockOptionsCapital.value),
+      stockOptionsRiskPerTrade: toOptNum(stockOptionsRiskPerTrade.value),
       maxActivePositions: Number(maxActivePositions.value) > 0 ? Number(maxActivePositions.value) : 10,
       maxIndexPositions: Number(maxIndexPositions.value) >= 0 ? Number(maxIndexPositions.value) : 2,
       maxDailyTrades: Number(maxDailyTrades.value) > 0 ? Number(maxDailyTrades.value) : 30,
@@ -604,15 +630,97 @@ onMounted(() => {
                 </div>
 
                 <div class="space-y-2">
-                  <label class="text-sm font-medium text-gray-700">Max Risk per Stock Trade (₹)</label>
+                  <label class="text-sm font-medium text-gray-700">Max Loss per Equity Trade (₹)</label>
                   <input
                     v-model.number="equityRiskPerTrade"
+                    data-test="equity-risk-input"
                     type="number"
-                    min="500"
+                    min="0"
                     step="500"
-                    placeholder="1500"
+                    placeholder="Blank = 100% of Equity Capital"
                     class="w-full px-4 py-2 bg-white border border-gray-300 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none text-sm"
                   />
+                  <p class="text-[11px] text-gray-500">Leave blank to risk 100% of Equity Capital</p>
+                </div>
+              </div>
+
+              <!-- Per-Asset-Class Capital Allocation & Risk Controls -->
+              <div class="border-t border-gray-100 pt-4 space-y-3">
+                <div>
+                  <h3 class="text-sm font-semibold text-gray-800">
+                    Capital &amp; Per-Trade Loss Limits by Asset Class
+                  </h3>
+                  <p class="text-xs text-gray-500">
+                    Control invested capital separately for NIFTY Index Options, Cash Equities, and Stock F&amp;O Options.
+                    Leave Max Loss blank to risk 100% of that class&apos;s allocated capital; changes apply live mid-session.
+                  </p>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
+                  <div class="space-y-2 p-3 rounded-xl bg-gray-50/70 border border-gray-200">
+                    <div class="text-xs font-semibold uppercase tracking-wide text-indigo-700">NIFTY Index Options</div>
+                    <label class="text-xs font-medium text-gray-700 block">Allocated Capital (₹)</label>
+                    <input
+                      v-model.number="indexOptionsCapital"
+                      data-test="index-options-capital-input"
+                      type="number"
+                      min="0"
+                      step="1000"
+                      placeholder="Uncapped if blank"
+                      class="w-full px-3 py-1.5 bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none text-sm"
+                    />
+                    <label class="text-xs font-medium text-gray-700 block pt-1">Max Loss per Trade (₹)</label>
+                    <input
+                      v-model.number="indexOptionsRiskPerTrade"
+                      data-test="index-options-risk-input"
+                      type="number"
+                      min="0"
+                      step="500"
+                      placeholder="100% of capital if blank"
+                      class="w-full px-3 py-1.5 bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none text-sm"
+                    />
+                  </div>
+
+                  <div class="space-y-2 p-3 rounded-xl bg-gray-50/70 border border-gray-200">
+                    <div class="text-xs font-semibold uppercase tracking-wide text-emerald-700">Cash Equities</div>
+                    <label class="text-xs font-medium text-gray-700 block">Allocated Capital (₹)</label>
+                    <input
+                      v-model.number="equityCapital"
+                      data-test="equity-capital-input"
+                      type="number"
+                      min="0"
+                      step="5000"
+                      placeholder="Uncapped if blank"
+                      class="w-full px-3 py-1.5 bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none text-sm"
+                    />
+                    <p class="text-[11px] text-gray-500 pt-1">
+                      Uses &ldquo;Max Loss per Equity Trade&rdquo; above (or 100% of Equity Capital if blank).
+                    </p>
+                  </div>
+
+                  <div class="space-y-2 p-3 rounded-xl bg-gray-50/70 border border-gray-200">
+                    <div class="text-xs font-semibold uppercase tracking-wide text-amber-700">Stock F&amp;O Options</div>
+                    <label class="text-xs font-medium text-gray-700 block">Allocated Capital (₹)</label>
+                    <input
+                      v-model.number="stockOptionsCapital"
+                      data-test="stock-options-capital-input"
+                      type="number"
+                      min="0"
+                      step="5000"
+                      placeholder="Uncapped if blank"
+                      class="w-full px-3 py-1.5 bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none text-sm"
+                    />
+                    <label class="text-xs font-medium text-gray-700 block pt-1">Max Loss per Option Trade (₹)</label>
+                    <input
+                      v-model.number="stockOptionsRiskPerTrade"
+                      data-test="stock-options-risk-input"
+                      type="number"
+                      min="0"
+                      step="500"
+                      placeholder="100% of capital / uncapped if blank"
+                      class="w-full px-3 py-1.5 bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none text-sm"
+                    />
+                  </div>
                 </div>
               </div>
 

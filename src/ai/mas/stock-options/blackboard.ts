@@ -1,4 +1,5 @@
 import type { AISentimentResponse, AISuccessResponse } from '../../types.js'
+import { parseOptionalPositiveNumber, resolveAssetRiskBudget } from '../../../execution/risk-budget.js'
 import { MarketRegistry } from '../../../markets/registry.js'
 import type { IMarketSession, MarketId } from '../../../markets/types.js'
 import { PeerCredenceRegistry } from '../core/contracts.js'
@@ -176,10 +177,13 @@ export class StockOptionsBlackboardScoper {
     const hardBlocks = this.evaluateHardRegulatoryBlocks(input, market, vixCurrent)
 
     if (hardBlocks.length > 0) {
+      const hardReason = hardBlocks.join('; ')
       return Object.freeze({
         isBlocked: true,
         blockReasons: Object.freeze(hardBlocks),
         allowedActions: Object.freeze(['NONE' as const]),
+        callGate: Object.freeze({ permitted: false, reason: hardReason }),
+        putGate: Object.freeze({ permitted: false, reason: hardReason }),
         cautionNotes: Object.freeze([]),
       })
     }
@@ -203,6 +207,14 @@ export class StockOptionsBlackboardScoper {
       isBlocked: allowedActions.length === 1 && allowedActions[0] === 'NONE',
       blockReasons: Object.freeze([...directional.callBlocks, ...directional.putBlocks]),
       allowedActions,
+      callGate: Object.freeze({
+        permitted: allowCall,
+        reason: allowCall ? null : directional.callBlocks.join('; '),
+      }),
+      putGate: Object.freeze({
+        permitted: allowPut,
+        reason: allowPut ? null : directional.putBlocks.join('; '),
+      }),
       cautionNotes,
     })
   }
@@ -257,12 +269,12 @@ export class StockOptionsBlackboardScoper {
     )
     const prefs = asRecord(input.userPreferences)
     const lotSize = Number(chain.lotSize ?? input.lotSize ?? (market.id === 'US_EQUITIES' ? 100 : 1)) || 1
-    const maxOptionRiskPerTrade = Number(
-      chain.maxOptionRiskPerTrade ??
-        input.maxOptionRiskPerTrade ??
-        prefs.maxOptionRiskPerTrade ??
-        this.policy.defaultMaxOptionRiskPerTrade
+    const explicitRisk = parseOptionalPositiveNumber(
+      chain.maxOptionRiskPerTrade ?? input.maxOptionRiskPerTrade ?? prefs.maxOptionRiskPerTrade
     )
+    const profileBudget = resolveAssetRiskBudget(prefs, 'STOCK_OPTION')
+    const maxOptionRiskPerTrade =
+      explicitRisk ?? profileBudget.maxRiskPerTrade ?? this.policy.defaultMaxOptionRiskPerTrade
     const optionStopLossPct = Number(
       chain.optionStopLossPct ?? input.optionStopLossPct ?? this.policy.defaultOptionStopLossPct
     )
