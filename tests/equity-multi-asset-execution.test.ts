@@ -7,6 +7,12 @@ import {
 } from '../src/execution/expiry-risk-profile.js'
 import { isIndexSymbol, isNearMonthlyExpiry } from '../src/data/instrument-classifier.js'
 import { PaperTrader } from '../src/execution/paper-trader.js'
+import {
+  SessionManager,
+  UserSession,
+  shouldQueueEquityPullback,
+  shouldQueueStockOptionPullback,
+} from '../src/execution/session-manager.js'
 
 describe('Equity Tiered Targets & SEBI Capping', () => {
   it('calculates unleveraged R-multiple targets and splits quantity across T1 and T2', () => {
@@ -439,7 +445,7 @@ describe('Stock Option Enhancements: 4 Active Positions, Ratchets & Stagnation',
     expect(ratchet).toBeDefined()
     expect(ratchet?.tier.minPeakGainPct).toBe(0.14)
     // 100 + 0.70 * 15 = 110.50
-    expect(ratchet?.targetSl).toBeCloseTo(110.50, 2)
+    expect(ratchet?.targetSl).toBeCloseTo(110.5, 2)
   })
 
   it('triggers stagnation cutoff for stock options held >60m with <4% gain', async () => {
@@ -727,7 +733,9 @@ describe('Stock Option Enhancements: 4 Active Positions, Ratchets & Stagnation',
     // Because ₹492 is +1.6% gain on short (tier >= 1.3% locks 45% of 8 pts = 3.60 below 500 -> 496.4), SL is ratcheted below breakeven!
     expect(pos?.aiStopLoss).toBeLessThanOrEqual(500.0)
     expect(mockRepo.insertTrade).toHaveBeenCalledTimes(1)
-    expect(mockRepo.insertTrade).toHaveBeenCalledWith(expect.objectContaining({ side: 'SELL', symbol: 'FALLING_STOCK' }))
+    expect(mockRepo.insertTrade).toHaveBeenCalledWith(
+      expect.objectContaining({ side: 'SELL', symbol: 'FALLING_STOCK' })
+    )
 
     // 3. Price spikes back up to hit SL: cover BUY order must close the short WITHOUT inserting a ghost BUY trade!
     await paperTrader.updatePrice(888001, 501.0)
@@ -868,12 +876,12 @@ describe('Stock Option Enhancements: 4 Active Positions, Ratchets & Stagnation',
     expect(filledPos?.avgEntryPrice).toBe(997.0)
   })
 
-  it('RSI Exhaustion Gate: rejects Bearish entry when 15m RSI < 35 and Bullish entry when 15m RSI > 65', async () => {
+  it('RSI Exhaustion Gate: rejects Bearish entry when 15m RSI < 25 and Bullish entry when 15m RSI > 75 while allowing MAS momentum', async () => {
     const paperTrader = new PaperTrader('test-rsi-user', null as any, mockRepo, null as any)
     await paperTrader.initialize()
 
-    // 1. Bearish entry (BUY_PE) with oversold RSI (25.0) -> MUST BE REJECTED
-    const bearishOversold = await paperTrader.placeOrder({
+    // 1. Bearish entry (BUY_PE) with extreme oversold RSI (22.0 < 25) -> MUST BE REJECTED
+    const bearishExtreme = await paperTrader.placeOrder({
       symbol: 'HAL26NOV4650PE',
       token: 888100,
       side: 'BUY',
@@ -882,14 +890,14 @@ describe('Stock Option Enhancements: 4 Active Positions, Ratchets & Stagnation',
       context: {
         assetClass: 'STOCK_OPTION',
         aiSetup: 'BUY_PE',
-        rsiLevel: 25.0,
+        rsiLevel: 22.0,
       },
     })
-    expect(bearishOversold.success).toBe(false)
-    expect(bearishOversold.error).toContain('RSI oversold exhaustion')
+    expect(bearishExtreme.success).toBe(false)
+    expect(bearishExtreme.error).toContain('RSI oversold exhaustion')
 
-    // 2. Bullish entry (BUY_CE) with overbought RSI (72.0) -> MUST BE REJECTED
-    const bullishOverbought = await paperTrader.placeOrder({
+    // 2. Bullish entry (BUY_CE) with extreme overbought RSI (78.0 > 75) -> MUST BE REJECTED
+    const bullishExtreme = await paperTrader.placeOrder({
       symbol: 'TRENT26NOV3300CE',
       token: 888101,
       side: 'BUY',
@@ -898,26 +906,54 @@ describe('Stock Option Enhancements: 4 Active Positions, Ratchets & Stagnation',
       context: {
         assetClass: 'STOCK_OPTION',
         aiSetup: 'BUY_CE',
-        rsiLevel: 72.0,
+        rsiLevel: 78.0,
       },
     })
-    expect(bullishOverbought.success).toBe(false)
-    expect(bullishOverbought.error).toContain('RSI overbought exhaustion')
+    expect(bullishExtreme.success).toBe(false)
+    expect(bullishExtreme.error).toContain('RSI overbought exhaustion')
 
-    // 3. Healthy entry (rsi = 52.0) -> MUST SUCCEED
-    const healthyEntry = await paperTrader.placeOrder({
-      symbol: 'HEALTHY_STOCK',
+    // 3. MAS-approved momentum (26.6 / 33.4 bearish, 68.4 bullish) -> MUST SUCCEED
+    const hclMomentum = await paperTrader.placeOrder({
+      symbol: 'HCLTECH26DEC1380PE',
       token: 888102,
       side: 'BUY',
-      quantity: 10,
-      price: 100.0,
+      quantity: 400,
+      price: 42.0,
       context: {
-        assetClass: 'EQUITY',
-        aiSetup: 'BUY_EQUITY',
-        rsiLevel: 52.0,
+        assetClass: 'STOCK_OPTION',
+        aiSetup: 'BUY_PE',
+        rsiLevel: 26.6,
       },
     })
-    expect(healthyEntry.success).toBe(true)
+    expect(hclMomentum.success).toBe(true)
+
+    const sbinMomentum = await paperTrader.placeOrder({
+      symbol: 'SBIN26DEC1100PE',
+      token: 888103,
+      side: 'BUY',
+      quantity: 750,
+      price: 17.5,
+      context: {
+        assetClass: 'STOCK_OPTION',
+        aiSetup: 'BUY_PE',
+        rsiLevel: 33.4,
+      },
+    })
+    expect(sbinMomentum.success).toBe(true)
+
+    const astralMomentum = await paperTrader.placeOrder({
+      symbol: 'ASTRAL26DEC1260CE',
+      token: 888104,
+      side: 'BUY',
+      quantity: 425,
+      price: 41.9,
+      context: {
+        assetClass: 'STOCK_OPTION',
+        aiSetup: 'BUY_CE',
+        rsiLevel: 68.4,
+      },
+    })
+    expect(astralMomentum.success).toBe(true)
   })
 
   it('Burst Velocity Governor: limits new entries to max 5 in any 30-minute rolling window', async () => {
@@ -949,5 +985,69 @@ describe('Stock Option Enhancements: 4 Active Positions, Ratchets & Stagnation',
     })
     expect(fourthEntry.success).toBe(false)
     expect(fourthEntry.error).toContain('Burst velocity throttle')
+  })
+
+  it('SessionManager.getSession coalesces concurrent requests for the same user into a single UserSession', async () => {
+    const manager = new SessionManager()
+    const initSpy = vi.spyOn(UserSession.prototype, 'initialize').mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 15))
+    })
+
+    try {
+      const [s1, s2, s3, s4] = await Promise.all([
+        manager.getSession('user-coalesce-1', 'token-a', 'key-a', 'PAPER'),
+        manager.getSession('user-coalesce-1', 'token-a', 'key-a', 'PAPER'),
+        manager.getSession('user-coalesce-1', 'token-a', 'key-a', 'PAPER'),
+        manager.getSession('user-coalesce-1', 'token-a', 'key-a', 'PAPER'),
+      ])
+
+      expect(initSpy).toHaveBeenCalledTimes(1)
+      expect(s1).toBe(s2)
+      expect(s2).toBe(s3)
+      expect(s3).toBe(s4)
+      expect(manager.getAllSessions()).toHaveLength(1)
+    } finally {
+      initSpy.mockRestore()
+    }
+  })
+
+  it('Spike-gated pullback helpers fill calm breakouts immediately and queue retracement triggers only on genuine spikes', () => {
+    // 1. Stock Option calm breakout (1% above preLlmLtp <= 2.5% threshold) -> fill immediately
+    const calmOpt = shouldQueueStockOptionPullback({
+      usePullbackQueue: true,
+      entryPrice: 35.35,
+      preLlmLtp: 35.0,
+    })
+    expect(calmOpt.shouldQueue).toBe(false)
+
+    // 2. Stock Option genuine intra-analysis spike (+6% above preLlmLtp) -> queue retracement trigger
+    const spikeOpt = shouldQueueStockOptionPullback({
+      usePullbackQueue: true,
+      entryPrice: 37.1,
+      preLlmLtp: 35.0,
+    })
+    expect(spikeOpt.shouldQueue).toBe(true)
+    expect(spikeOpt.triggerPrice).toBeGreaterThanOrEqual(35.0)
+    expect(spikeOpt.triggerPrice).toBeLessThan(37.1)
+
+    // 3. Cash Equity calm entry (+0.1% slippage <= 0.35% threshold) -> fill immediately
+    const calmEq = shouldQueueEquityPullback({
+      usePullbackQueue: true,
+      side: 'BUY',
+      livePrice: 1001.0,
+      signalEntryPrice: 1000.0,
+    })
+    expect(calmEq.shouldQueue).toBe(false)
+
+    // 4. Cash Equity spike entry (+0.8% directional slippage) -> queue retracement trigger
+    const spikeEq = shouldQueueEquityPullback({
+      usePullbackQueue: true,
+      side: 'BUY',
+      livePrice: 1008.0,
+      signalEntryPrice: 1000.0,
+    })
+    expect(spikeEq.shouldQueue).toBe(true)
+    expect(spikeEq.triggerPrice).toBeGreaterThan(1000.0)
+    expect(spikeEq.triggerPrice).toBeLessThan(1008.0)
   })
 })

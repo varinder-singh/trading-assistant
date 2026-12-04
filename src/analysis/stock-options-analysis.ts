@@ -76,6 +76,29 @@ type KiteQuoteWithDepth = KiteOptionQuote & {
 }
 
 /**
+ * Checks whether at least one liquid option strike around ATM satisfies the user's
+ * 1-lot option risk cap before running the Stock Options MAS pipeline.
+ */
+export function hasAffordableLiquidOptionStrike(
+  optionChain: StockOptionsChainSnapshotInput | undefined,
+  maxOptionRiskPerTrade: number | null,
+  optionStopLossPct: number,
+  maxBidAskSpreadPct = 12
+): boolean {
+  if (maxOptionRiskPerTrade === null || !optionChain || optionChain.rows.length === 0) {
+    return true
+  }
+  const lotSize = optionChain.lotSize || 1
+  const slPct = optionChain.optionStopLossPct ?? optionStopLossPct
+  return optionChain.rows.some((row) => {
+    const ltp = Number(row.ltp ?? row.last_price ?? 0)
+    const spreadPct = Number(row.spreadPct ?? 0)
+    if (ltp <= 0 || spreadPct > maxBidAskSpreadPct) return false
+    return lotSize * ltp * slPct <= maxOptionRiskPerTrade
+  })
+}
+
+/**
  * Dedicated Stock F&O Options analysis service decoupled from Index Options and Cash Equity
  * flows so SEBI physical settlement rules, lot risk caps, and option spreads stay isolated.
  */
@@ -294,13 +317,43 @@ export class StockOptionsAnalysisService {
   }
 
   /**
+   * Inspects NSE option chain affordability against `maxRiskPerTrade` so F&O stocks whose
+   * strikes all exceed the user's option risk cap can pre-route cleanly to Cash Equity.
+   */
+  public async inspectNseOptionAffordability(
+    kc: KiteConnectInstance,
+    symbol: string,
+    maxRiskPerTrade: number | null,
+    optionStopLossPct: number
+  ): Promise<{ optionChain?: StockOptionsChainSnapshotInput | undefined; hasAffordableStrike: boolean }> {
+    if (maxRiskPerTrade === null) {
+      return { hasAffordableStrike: true }
+    }
+    const s = symbol.toUpperCase().trim()
+    let spot = globalKiteScanner.getStockState(s)?.lastPrice ?? 0
+    if (spot <= 0 && typeof (kc as { getQuote?: unknown }).getQuote === 'function') {
+      const qMap = (await kc.getQuote([`NSE:${s}`]).catch(() => ({}))) as Record<string, { last_price?: number }>
+      spot = Number(qMap[`NSE:${s}`]?.last_price ?? 0)
+    }
+    if (spot <= 0) {
+      return { hasAffordableStrike: true }
+    }
+    const optionChain = await this.fetchNseStockOptionChainSnapshot(kc, s, spot)
+    return {
+      optionChain,
+      hasAffordableStrike: hasAffordableLiquidOptionStrike(optionChain, maxRiskPerTrade, optionStopLossPct),
+    }
+  }
+
+  /**
    * NSE Kite adapter fetching stock/NIFTY candles, VIX, and NFO chain depth before resolving
    * exact NFO contract details and guarding against silent Put-to-Cash-Short conversions.
    */
   public async analyzeNseCandidate(
     kc: KiteConnectInstance,
     symbol: string,
-    userPreferences?: UserEquityPreferences
+    userPreferences?: UserEquityPreferences,
+    preloadedOptionChain?: StockOptionsChainSnapshotInput
   ): Promise<EquityAnalysisPipelineResult> {
     const s = symbol.toUpperCase().trim()
     const scanState = globalKiteScanner.getStockState(s)
@@ -316,7 +369,7 @@ export class StockOptionsAnalysisService {
     }
 
     const approxSpot = scanState?.lastPrice || stockCandles.candles15m[stockCandles.candles15m.length - 1]!.close
-    const optionChain = await this.fetchNseStockOptionChainSnapshot(kc, s, approxSpot)
+    const optionChain = preloadedOptionChain ?? (await this.fetchNseStockOptionChainSnapshot(kc, s, approxSpot))
 
     const result = await this.analyzeMarketCandidate({
       symbol: s,
@@ -341,14 +394,15 @@ export class StockOptionsAnalysisService {
       userPreferences,
     })
 
-    return this.resolveNseContractOrAbstain(kc, s, result, userPreferences)
+    return this.resolveNseContractOrAbstain(kc, s, result, userPreferences, optionChain)
   }
 
   private async resolveNseContractOrAbstain(
     kc: KiteConnectInstance,
     symbol: string,
     result: EquityAnalysisPipelineResult,
-    userPreferences?: UserEquityPreferences
+    userPreferences?: UserEquityPreferences,
+    optionChain?: StockOptionsChainSnapshotInput
   ): Promise<EquityAnalysisPipelineResult> {
     const { decision } = result
     const isDirectional = decision.decision === 'BUY' || decision.decision === 'SELL'
@@ -359,7 +413,18 @@ export class StockOptionsAnalysisService {
     const optType = decision.action === 'BUY_PE' ? 'PE' : 'CE'
     const option = await getOptionToken(kc, symbol, decision.strike, optType)
     if (option && !isNearMonthlyExpiry(option.expiry)) {
-      return { ...result, assetClass: 'STOCK_OPTION', optionDetails: option }
+      const matchedRow = optionChain?.rows.find(
+        (row) => Number(row.strike) === Number(decision.strike) && String(row.type || '').toUpperCase() === optType
+      )
+      const preLlmLtp = Number(matchedRow?.ltp ?? matchedRow?.last_price ?? 0)
+      return {
+        ...result,
+        assetClass: 'STOCK_OPTION',
+        optionDetails: {
+          ...option,
+          ...(preLlmLtp > 0 ? { preLlmLtp } : {}),
+        },
+      }
     }
 
     if (decision.action === 'BUY_PE') {

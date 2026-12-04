@@ -571,7 +571,9 @@ export class PaperTrader extends EventEmitter {
 
     const misPositions = this.getAllPositions().filter((p) => !p.product || p.product === 'MIS')
     if (misPositions.length > 0) {
-      logger.info(`[EXIT] 15:30 IST - Market Closed. Squaring off remaining ${misPositions.length} open MIS position(s).`)
+      logger.info(
+        `[EXIT] 15:30 IST - Market Closed. Squaring off remaining ${misPositions.length} open MIS position(s).`
+      )
       this.squareOffPositions(misPositions, 'Market Close Square-Off (15:30 Rule)')
     }
 
@@ -774,7 +776,9 @@ export class PaperTrader extends EventEmitter {
     error?: string | undefined
   } {
     if (isClosingBellFilterActive()) {
-      logger.info(`❌ [PAPER TRADE] Intraday entries blocked: Closing bell filter active (after 15:15 IST). Skipping ${params.symbol}`)
+      logger.info(
+        `❌ [PAPER TRADE] Intraday entries blocked: Closing bell filter active (after 15:15 IST). Skipping ${params.symbol}`
+      )
       return { valid: false, error: 'Intraday entries blocked: Market approaching close (after 15:15 IST)' }
     }
 
@@ -824,7 +828,8 @@ export class PaperTrader extends EventEmitter {
     const lastExit = this.recentExits.get(cooldownKey)
     if (lastExit) {
       const diffMins = (Date.now() - lastExit.getTime()) / (60 * 1000)
-      const requiredCooldownMins = params.context?.assetClass === 'EQUITY' ? Math.max(this.entryCooldownMins, 45) : this.entryCooldownMins
+      const requiredCooldownMins =
+        params.context?.assetClass === 'EQUITY' ? Math.max(this.entryCooldownMins, 45) : this.entryCooldownMins
       if (diffMins < requiredCooldownMins) {
         logger.info(
           `⏳ [PAPER TRADE] Re-entry blocked for ${params.symbol}${strike ? ` (Strike: ${strike})` : ''}. Cooldown: ${diffMins.toFixed(1)}/${requiredCooldownMins} mins.`
@@ -833,22 +838,27 @@ export class PaperTrader extends EventEmitter {
       }
     }
 
-    // RSI Exhaustion Guard:
-    // Reject bearish entries (BUY_PE or SELL_EQUITY) if 15m RSI < 35 (exhausted downside, high mean-reversion bounce risk)
-    // Reject bullish entries (BUY_CE or BUY_EQUITY) if 15m RSI > 65 (exhausted upside, high pullback risk)
+    // RSI Exhaustion Guard (aligned with MAS pre-flight bounds: < 25 bearish / > 75 bullish):
+    // Reject bearish entries (BUY_PE or SELL_EQUITY) if 15m RSI < 25 (exhausted downside, high mean-reversion bounce risk)
+    // Reject bullish entries (BUY_CE or BUY_EQUITY) if 15m RSI > 75 (exhausted upside, high pullback risk)
     const rsi = params.context?.rsiLevel
     const setup = params.context?.aiSetup || ''
-    const isBearishSetup = params.context?.isShortEntry || setup === 'BUY_PE' || setup === 'SELL_EQUITY' || setup.includes('PE')
+    const isBearishSetup =
+      params.context?.isShortEntry || setup === 'BUY_PE' || setup === 'SELL_EQUITY' || setup.includes('PE')
     const isBullishSetup = !isBearishSetup && (setup === 'BUY_CE' || setup === 'BUY_EQUITY' || setup.includes('CE'))
 
     if (rsi !== undefined && rsi !== null && rsi > 0) {
-      if (isBearishSetup && rsi < 35) {
-        logger.info(`❌ [PAPER TRADE] Entry REJECTED for ${params.symbol}: 15m RSI (${rsi.toFixed(1)}) is oversold (< 35). Exhaustion breakdown risk.`)
-        return { valid: false, error: `RSI oversold exhaustion (< 35): ${rsi.toFixed(1)}` }
+      if (isBearishSetup && rsi < 25) {
+        logger.info(
+          `❌ [PAPER TRADE] Entry REJECTED for ${params.symbol}: 15m RSI (${rsi.toFixed(1)}) is oversold (< 25). Exhaustion breakdown risk.`
+        )
+        return { valid: false, error: `RSI oversold exhaustion (< 25): ${rsi.toFixed(1)}` }
       }
-      if (isBullishSetup && rsi > 65) {
-        logger.info(`❌ [PAPER TRADE] Entry REJECTED for ${params.symbol}: 15m RSI (${rsi.toFixed(1)}) is overbought (> 65). Exhaustion breakout risk.`)
-        return { valid: false, error: `RSI overbought exhaustion (> 65): ${rsi.toFixed(1)}` }
+      if (isBullishSetup && rsi > 75) {
+        logger.info(
+          `❌ [PAPER TRADE] Entry REJECTED for ${params.symbol}: 15m RSI (${rsi.toFixed(1)}) is overbought (> 75). Exhaustion breakout risk.`
+        )
+        return { valid: false, error: `RSI overbought exhaustion (> 75): ${rsi.toFixed(1)}` }
       }
     }
 
@@ -860,7 +870,10 @@ export class PaperTrader extends EventEmitter {
       logger.info(
         `⏳ [PAPER TRADE] Burst velocity throttle active: ${this.recentEntryTimestamps.length}/${this.maxEntriesPer30mWindow} positions opened in the last 30m. Skipping ${params.symbol} to prevent overtrading cascade.`
       )
-      return { valid: false, error: `Burst velocity throttle: max ${this.maxEntriesPer30mWindow} entries per 30 minutes` }
+      return {
+        valid: false,
+        error: `Burst velocity throttle: max ${this.maxEntriesPer30mWindow} entries per 30 minutes`,
+      }
     }
 
     return { valid: true }
@@ -910,7 +923,8 @@ export class PaperTrader extends EventEmitter {
     price: number
     context?: TradeContext | undefined
   }): { valid: boolean; error?: string | undefined } {
-    const assetClass: AssetCapitalClass = (params.context?.assetClass as AssetCapitalClass | undefined) ?? 'INDEX_OPTION'
+    const assetClass: AssetCapitalClass =
+      (params.context?.assetClass as AssetCapitalClass | undefined) ?? 'INDEX_OPTION'
     const budget = this.getAssetRiskBudget(assetClass)
     if (budget.allocatedCapital === null) return { valid: true }
 
@@ -1337,8 +1351,7 @@ export class PaperTrader extends EventEmitter {
 
     // Structural invalidation check for wave pullback orders: cancel if price breaks stop-loss before filling
     if (order.context?.assetClass === 'EQUITY' && order.indexInvalidation !== undefined) {
-      const isInvalidated =
-        order.side === 'SELL' ? price >= order.indexInvalidation : price <= order.indexInvalidation
+      const isInvalidated = order.side === 'SELL' ? price >= order.indexInvalidation : price <= order.indexInvalidation
       if (isInvalidated) {
         this.cancelPendingTriggerOrder(
           orderId,
@@ -1437,7 +1450,7 @@ export class PaperTrader extends EventEmitter {
     }
 
     if (order.context?.assetClass === 'STOCK_OPTION') {
-      const optionRiskPct = Number(process.env.STOCK_OPTION_RISK_PCT || 0.20)
+      const optionRiskPct = Number(process.env.STOCK_OPTION_RISK_PCT || 0.2)
       return {
         ...order.context,
         aiStopLoss: Number((fillPrice * (1 - optionRiskPct)).toFixed(2)),
@@ -1605,7 +1618,7 @@ export class PaperTrader extends EventEmitter {
 
   private enforcePremiumStopFloor(pos: PaperPosition): void {
     if (pos.assetClass === 'STOCK_OPTION') {
-      const optionRiskPct = Number(process.env.STOCK_OPTION_RISK_PCT || 0.20)
+      const optionRiskPct = Number(process.env.STOCK_OPTION_RISK_PCT || 0.2)
       const stockOptionFloor = Number((pos.avgEntryPrice * (1 - optionRiskPct)).toFixed(2))
       if (pos.aiStopLoss !== undefined && pos.aiStopLoss >= stockOptionFloor) return
       pos.aiStopLoss = stockOptionFloor
@@ -1718,7 +1731,9 @@ export class PaperTrader extends EventEmitter {
   private async exitOnEquityStagnation(pos: PaperPosition, price: number): Promise<void> {
     const holdMins = Math.round((Date.now() - pos.timestamp.getTime()) / 60000)
     const exitSide: OrderSide = pos.side === 'SELL' ? 'BUY' : 'SELL'
-    logger.info(`[EXIT] ⏱️ Intraday Equity Stagnation Timeout (${holdMins}m Rule) for ${pos.symbol} @ ₹${price.toFixed(2)}`)
+    logger.info(
+      `[EXIT] ⏱️ Intraday Equity Stagnation Timeout (${holdMins}m Rule) for ${pos.symbol} @ ₹${price.toFixed(2)}`
+    )
     this.emit('notification', {
       title: '⏱️ Equity Stagnation Cutoff',
       message: `${pos.symbol} exited @ ₹${price.toFixed(2)}: Intraday momentum stalled after ${holdMins}m. Freeing capital.`,
@@ -1739,7 +1754,7 @@ export class PaperTrader extends EventEmitter {
     if (pos.side === 'SELL') {
       const halfTargetDistance = (entryPrice - pos.t1Target) * 0.5
       if (halfTargetDistance <= 0) return
-      const greenBuffer = Number((halfTargetDistance * 0.20).toFixed(2))
+      const greenBuffer = Number((halfTargetDistance * 0.2).toFixed(2))
       const targetSl = Number((entryPrice - greenBuffer).toFixed(2))
       if (peakPrice <= entryPrice - halfTargetDistance && pos.aiStopLoss > targetSl) {
         pos.aiStopLoss = targetSl
@@ -1753,7 +1768,7 @@ export class PaperTrader extends EventEmitter {
 
     const halfTargetDistance = (pos.t1Target - entryPrice) * 0.5
     if (halfTargetDistance <= 0) return
-    const greenBuffer = Number((halfTargetDistance * 0.20).toFixed(2))
+    const greenBuffer = Number((halfTargetDistance * 0.2).toFixed(2))
     const targetSl = Number((entryPrice + greenBuffer).toFixed(2))
     if (peakPrice >= entryPrice + halfTargetDistance && pos.aiStopLoss < targetSl) {
       pos.aiStopLoss = targetSl
@@ -1915,7 +1930,9 @@ export class PaperTrader extends EventEmitter {
     // 1-lot position: no partial exit possible, lock 50% of the T1 gain cushion
     const cushionedSl = parseFloat((pos.avgEntryPrice + 0.5 * (price - pos.avgEntryPrice)).toFixed(2))
     pos.aiStopLoss =
-      pos.side === 'SELL' ? Math.min(pos.aiStopLoss || Infinity, cushionedSl) : Math.max(pos.aiStopLoss || 0, cushionedSl)
+      pos.side === 'SELL'
+        ? Math.min(pos.aiStopLoss || Infinity, cushionedSl)
+        : Math.max(pos.aiStopLoss || 0, cushionedSl)
     pos.trailingSlLocked = pos.aiStopLoss
     logger.info(
       `[T1] 🥇 T1 hit for ${symbol} @ ₹${price} — SL moved to ₹${cushionedSl.toFixed(2)} (1-lot: 50% gain cushion)`

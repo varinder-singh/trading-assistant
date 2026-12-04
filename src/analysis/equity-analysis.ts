@@ -5,6 +5,7 @@ import { LLMService } from '../ai/llm.js'
 import type { VixData } from '../data/vix.js'
 import { CashEquityAnalysisService } from './cash-equity-analysis.js'
 import { StockOptionsAnalysisService } from './stock-options-analysis.js'
+import { resolveAssetRiskBudget } from '../execution/risk-budget.js'
 
 export interface EquityAnalysisPipelineResult {
   decision: EquityAgentDecision
@@ -16,6 +17,7 @@ export interface EquityAnalysisPipelineResult {
     token: number
     expiry: Date
     lotSize: number
+    preLlmLtp?: number | undefined
   }
 }
 
@@ -79,6 +81,26 @@ export class EquityAnalysisService {
       }
 
       return this.cashEquityService.analyzeNseCandidate(kc, s, userPreferences)
+    }
+
+    const stockOptionBudget = resolveAssetRiskBudget(userPreferences, 'STOCK_OPTION')
+    if (
+      userPreferences?.stockOptionPreference !== 'OPTIONS_ONLY' &&
+      stockOptionBudget.maxRiskPerTrade !== null &&
+      typeof this.stockOptionsService.inspectNseOptionAffordability === 'function'
+    ) {
+      const affordability = await this.stockOptionsService.inspectNseOptionAffordability(
+        kc,
+        s,
+        stockOptionBudget.maxRiskPerTrade,
+        Number(process.env.STOCK_OPTION_RISK_PCT || 0.2)
+      )
+      if (!affordability.hasAffordableStrike) {
+        return this.cashEquityService.analyzeNseCandidate(kc, s, userPreferences)
+      }
+      if (affordability.optionChain) {
+        return this.stockOptionsService.analyzeNseCandidate(kc, s, userPreferences, affordability.optionChain)
+      }
     }
 
     return this.stockOptionsService.analyzeNseCandidate(kc, s, userPreferences)

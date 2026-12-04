@@ -9,6 +9,63 @@ import {
 } from './types.js'
 import type { IndexOptionsVerifier } from './blackboard.js'
 
+export interface IndexSuggestedTradeGeometry {
+  readonly suggestedEntry: number
+  readonly suggestedStopLoss: number
+  readonly suggestedTargets: readonly number[]
+  readonly targetRiskRewardRatio: number
+  readonly guidance: string
+}
+
+/**
+ * Computes bounded, ATR-aware index continuation stop-loss and targets (>= 1.6R) when
+ * verifyFinalIndexTradePlan rejects solely on Gate 2 geometry/R:R math so the Judge
+ * can repair an aligned setup cleanly instead of defaulting to NO_TRADE.
+ */
+export function computeSuggestedIndexLevels(
+  blackboard: IndexOptionsBlackboard,
+  optionAction: 'BUY_CE' | 'BUY_PE',
+  rawEntry: number,
+  rawStopLoss: number
+): IndexSuggestedTradeGeometry {
+  const spot = blackboard.structureSlice.tf15m.price
+  const entry = rawEntry > 0 && !Number.isNaN(rawEntry) ? rawEntry : spot
+  const isPut = optionAction === 'BUY_PE'
+  const bounds =
+    blackboard.structureSlice.mode === 'swing'
+      ? blackboard.policy.swingBounds
+      : blackboard.activeAgent === 'TREND'
+        ? blackboard.policy.trendBounds
+        : blackboard.policy.scalperBounds
+
+  const minSlDist = entry * Math.max(bounds.minSlPct, 0.001)
+  const maxSlDist = entry * bounds.maxSlPct
+  const atr = blackboard.structureSlice.tf15m.atr14 || entry * 0.0025
+  const rawSlValid =
+    rawStopLoss > 0 && !Number.isNaN(rawStopLoss) && (isPut ? rawStopLoss > entry : rawStopLoss < entry)
+  const desiredSlDist = rawSlValid ? Math.abs(rawStopLoss - entry) : Math.max(atr * 1.5, entry * 0.002)
+  const boundedSlDist = Math.min(Math.max(desiredSlDist, minSlDist), maxSlDist)
+  const suggestedStopLoss = Number((isPut ? entry + boundedSlDist : entry - boundedSlDist).toFixed(2))
+
+  const maxTargetDist = entry * bounds.maxTargetPct
+  const rrGoal = Math.max(1.6, bounds.minRiskRewardRatio + 0.1)
+  const t1Dist = Math.min(Math.max(boundedSlDist * rrGoal, minSlDist * rrGoal), maxTargetDist)
+  const t2Dist = Math.min(Math.max(boundedSlDist * 2.4, t1Dist * 1.25), maxTargetDist)
+  const suggestedTargets = [
+    Number((isPut ? entry - t1Dist : entry + t1Dist).toFixed(2)),
+    Number((isPut ? entry - t2Dist : entry + t2Dist).toFixed(2)),
+  ]
+  const actualRr = boundedSlDist > 0 ? Number((t1Dist / boundedSlDist).toFixed(2)) : bounds.minRiskRewardRatio
+
+  return {
+    suggestedEntry: entry,
+    suggestedStopLoss,
+    suggestedTargets,
+    targetRiskRewardRatio: actualRr,
+    guidance: `Use continuation index ${isPut ? 'downside' : 'upside'} targets (${suggestedTargets.join(', ')}) with stopLoss=${suggestedStopLoss} achieving ${actualRr}R and re-verify.`,
+  }
+}
+
 export interface IndexPolicyGateValidationResult {
   readonly valid: boolean
   readonly isHardRiskVeto: boolean
@@ -573,7 +630,7 @@ export class IndexOptionsToolRegistry {
             confidence: Number(args.confidence ?? 0),
             reason: 'Judge pre-emission verification',
           }
-          return validator.validateCandidatePlan(
+          const validation = validator.validateCandidatePlan(
             candidate,
             blackboard.structureSlice.tf15m.price,
             blackboard.activeAgent,
@@ -581,6 +638,21 @@ export class IndexOptionsToolRegistry {
             blackboard.preFlightGates,
             blackboard.criticEnvelope?.handoff.claim.verdict
           )
+          const needsGeometryHint =
+            !validation.valid && !validation.isHardRiskVeto && (optionAction === 'BUY_CE' || optionAction === 'BUY_PE')
+          return {
+            ...validation,
+            ...(needsGeometryHint
+              ? {
+                  suggestedGeometry: computeSuggestedIndexLevels(
+                    blackboard,
+                    optionAction,
+                    candidate.entry,
+                    candidate.stopLoss
+                  ),
+                }
+              : {}),
+          }
         },
       },
     ]

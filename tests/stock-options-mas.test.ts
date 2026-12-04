@@ -2,18 +2,19 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { LLMService } from '../src/ai/llm.js'
 import { MemoryService } from '../src/ai/memory.js'
 import type { AISuccessResponse, LLMMessage, LLMProvider, LLMToolDefinition } from '../src/ai/types.js'
+import { AtomicBudgetLedger, MessageBusValidator, RunDeadline } from '../src/ai/mas/core/contracts.js'
 import { assertDisjointToolGrants } from '../src/ai/mas/core/mediator.js'
 import { CASH_EQUITY_TOOL_GRANTS } from '../src/ai/mas/cash-equity/types.js'
 import { INDEX_OPTIONS_TOOL_GRANTS } from '../src/ai/mas/index-options/types.js'
-import { StockOptionPositionGuardianAgent } from '../src/ai/mas/stock-options/agents.js'
-import { StockOptionsBlackboardScoper } from '../src/ai/mas/stock-options/blackboard.js'
+import { StockOptionBenchmarkAgent, StockOptionPositionGuardianAgent } from '../src/ai/mas/stock-options/agents.js'
+import { StockOptionsBlackboardScoper, StockOptionsVerifier } from '../src/ai/mas/stock-options/blackboard.js'
 import { StockOptionsMASOrchestrator } from '../src/ai/mas/stock-options/orchestrator.js'
 import { sanitizeStockOptionsDecision } from '../src/ai/mas/stock-options/sanitizer.js'
 import { StockOptionsMathValidator, StockOptionsToolRegistry } from '../src/ai/mas/stock-options/tools.js'
 import { STOCK_OPTIONS_TOOL_GRANTS, type StockOptionsBlackboard } from '../src/ai/mas/stock-options/types.js'
 import { CashEquityAnalysisService } from '../src/analysis/cash-equity-analysis.js'
 import { EquityAnalysisService } from '../src/analysis/equity-analysis.js'
-import { StockOptionsAnalysisService } from '../src/analysis/stock-options-analysis.js'
+import { StockOptionsAnalysisService, hasAffordableLiquidOptionStrike } from '../src/analysis/stock-options-analysis.js'
 import { clearInstrumentCache } from '../src/data/instrument-classifier.js'
 import type { Candle } from '../src/types/analysis.js'
 
@@ -1051,5 +1052,130 @@ describe('Phase 3: Isolated Stock F&O Options MAS & Pre-Routing', () => {
     expect(hardVetoRes.valid).toBe(false)
     expect(hardVetoRes.isHardRiskVeto).toBe(true)
     expect(hardVetoRes.suggestedGeometry).toBeUndefined()
+  })
+
+  it('hasAffordableLiquidOptionStrike & EquityAnalysisService pre-route expensive F&O chains upfront to Cash Equity', async () => {
+    // 1. Expensive chain: 1-lot risk for every strike > 5000 (lotSize 500 * ltp 80 * 0.2 = 8000 > 5000)
+    expect(
+      hasAffordableLiquidOptionStrike(
+        {
+          atmStrike: 2000,
+          lotSize: 500,
+          rows: [
+            { strike: 2000, type: 'CE', ltp: 80, spreadPct: 2 },
+            { strike: 2050, type: 'CE', ltp: 60, spreadPct: 2 }, // 500 * 60 * 0.2 = 6000 > 5000
+          ],
+        },
+        5000,
+        0.2
+      )
+    ).toBe(false)
+
+    // 2. Affordable 1-step OTM strike fits within 5000 -> keep in Stock Options
+    expect(
+      hasAffordableLiquidOptionStrike(
+        {
+          atmStrike: 2000,
+          lotSize: 500,
+          rows: [
+            { strike: 2000, type: 'CE', ltp: 80, spreadPct: 2 }, // 8000 > 5000
+            { strike: 2050, type: 'CE', ltp: 40, spreadPct: 2 }, // 500 * 40 * 0.2 = 4000 <= 5000
+          ],
+        },
+        5000,
+        0.2
+      )
+    ).toBe(true)
+
+    // 3. Upfront pre-route check in EquityAnalysisService when all strikes exceed stockOptionsRiskPerTrade
+    const expiryIn14Days = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000)
+    const mockKc = {
+      getInstruments: vi.fn().mockImplementation(async (segment: 'NSE' | 'NFO') => {
+        if (segment === 'NFO') {
+          return [
+            {
+              name: 'EXPENSIVEFNO',
+              segment: 'NFO-OPT',
+              instrument_type: 'CE',
+              strike: 2000,
+              lot_size: 500,
+              expiry: expiryIn14Days,
+            },
+          ]
+        }
+        return [{ tradingsymbol: 'EXPENSIVEFNO', name: 'EXPENSIVEFNO', instrument_token: 202 }]
+      }),
+    } as never
+
+    const mockLlm = new LLMService()
+    const mockCash = new CashEquityAnalysisService(mockLlm)
+    const cashSpy = vi.spyOn(mockCash, 'analyzeNseCandidate').mockResolvedValue({
+      assetClass: 'EQUITY',
+      decision: {
+        symbol: 'EXPENSIVEFNO',
+        decision: 'BUY',
+        action: 'BUY_EQUITY',
+        strike: null,
+        entryPrice: 2000,
+        stopLoss: 1970,
+        targets: [2048],
+        riskRewardRatio: 1.6,
+        confidence: 82,
+        holdingMode: 'MIS',
+        reason: 'Routed upfront to Cash Equity due to F&O lot risk cap.',
+      },
+    })
+    const mockStockOpt = new StockOptionsAnalysisService(mockLlm)
+    vi.spyOn(mockStockOpt, 'inspectNseOptionAffordability').mockResolvedValue({
+      hasAffordableStrike: false,
+    })
+    const stockOptSpy = vi.spyOn(mockStockOpt, 'analyzeNseCandidate')
+
+    const equityRouter = new EquityAnalysisService(undefined, mockLlm, mockCash, mockStockOpt)
+    const routed = await equityRouter.analyzeCandidate(mockKc, 'EXPENSIVEFNO', {
+      stockOptionPreference: 'PREFER_OPTIONS_IF_LISTED',
+      stockOptionsRiskPerTrade: 5000,
+      equityRiskPerTrade: 5000,
+    })
+
+    expect(routed.assetClass).toBe('EQUITY')
+    expect(cashSpy).toHaveBeenCalledTimes(1)
+    expect(stockOptSpy).not.toHaveBeenCalled()
+  })
+
+  it('StockOptionBenchmarkAgent treats SIDEWAYS benchmark with CALM VIX as permissive (benchmarkAligned=true, vetoRecommended=false)', async () => {
+    const bb = createBlackboardFixture({
+      benchmark: { symbol: 'NIFTY', trend15m: 'sideways', rsi15m: 49, relativeStrength: 0.1 },
+      vix: { current: 14.5, change: 0.1, sentiment: 'normal' },
+    })
+    const agent = new StockOptionBenchmarkAgent()
+    const bus = new MessageBusValidator('stock-options-bench-secret')
+    const verifier = new StockOptionsVerifier()
+    const deadline = new RunDeadline(10000)
+    const budget = new AtomicBudgetLedger(10000)
+
+    const mockProvider: LLMProvider = {
+      name: 'mock-sideways-bench',
+      chat: async () => '{}',
+      chatWithTools: async () => ({
+        text: JSON.stringify({
+          bias: 'NEUTRAL',
+          confidence: 50,
+          volatilityRegime: 'CALM',
+          benchmarkAligned: false,
+          vetoRecommended: true,
+          reason: 'NIFTY is sideways.',
+        }),
+        toolCalls: [],
+        estimatedInputTokens: 200,
+        estimatedOutputTokens: 80,
+        stepsUsed: 1,
+      }),
+    }
+
+    const { envelope } = await agent.analyze(bb, mockProvider, bus, verifier, deadline, budget)
+    expect(envelope.handoff.claim.benchmarkAligned).toBe(true)
+    expect(envelope.handoff.claim.vetoRecommended).toBe(false)
+    expect(envelope.handoff.action).toBe('PROPOSE')
   })
 })

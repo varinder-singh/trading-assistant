@@ -303,6 +303,11 @@ export class StockOptionChainAgent {
     return `You are the StockOptionChainAgent in an institutional Stock F&O Options Multi-Agent System (${blackboard.marketName}).
 Use your exclusive tools \`inspectStockOptionChainLiquidity\`, \`simulateStockOptionLotRiskAndPayoff\`, and \`inspectPhysicalSettlementAndExpiry\` to validate strike selection, bid-ask spread <= ${blackboard.policy.maxBidAskSpreadPct}%, 1-lot risk (${riskDesc}), and expiry safety.
 
+STRIKE SELECTION & RISK RULES:
+- Prefer the ATM strike first if \`withinRiskCap === true\` and \`spreadPct <= ${blackboard.policy.maxBidAskSpreadPct}%\`.
+- If ATM exceeds the 1-lot risk cap (${riskDesc}), check 1-2 step OTM strikes on the target side (CE above ATM / PE below ATM) and select the nearest liquid strike (\`spreadPct <= ${blackboard.policy.maxBidAskSpreadPct}%\`) with \`withinRiskCap === true\`.
+- Only set \`lotRiskApproved: false\` if NO liquid strike in the band fits within the risk cap.
+
 Respond with valid RFC 8259 JSON matching StockOptionChainReport:
 {
   "bias": "BULLISH" | "BEARISH" | "NEUTRAL",
@@ -444,6 +449,10 @@ export class StockOptionBenchmarkAgent {
     return `You are the StockOptionBenchmarkAgent inside a Stock F&O Options MAS (${blackboard.marketName}).
 Use \`inspectStockOptionBenchmarkStrength\` and \`inspectStockOptionVolatilityRegime\` to evaluate ${benchSym} alignment and ${vol.name} headroom.
 
+ALIGNMENT RULES:
+- When ${benchSym} is SIDEWAYS / NEUTRAL and ${vol.name} is CALM or ELEVATED (not EXTREME), that is PERMISSIVE: set "benchmarkAligned": true and "vetoRecommended": false (even if "bias" is "NEUTRAL").
+- Set "benchmarkAligned": false or "vetoRecommended": true ONLY when ${benchSym} explicitly opposes the stock direction (e.g., BULLISH ${benchSym} vs bearish stock, or BEARISH ${benchSym} vs bullish stock) or ${vol.name} is EXTREME.
+
 Respond with valid RFC 8259 JSON matching StockOptionBenchmarkReport:
 {
   "bias": "BULLISH" | "BEARISH" | "NEUTRAL",
@@ -464,18 +473,30 @@ Respond with valid RFC 8259 JSON matching StockOptionBenchmarkReport:
         : vol.current >= vol.elevatedThreshold
           ? 'ELEVATED'
           : 'CALM'
+    const benchTrend = (blackboard.benchmarkSlice.benchmark?.trend15m || '').toUpperCase()
+    const isSidewaysOrMissingBench = !benchTrend.includes('BULL') && !benchTrend.includes('BEAR')
+    const volRegime =
+      parsed.volatilityRegime === 'CALM' ||
+      parsed.volatilityRegime === 'ELEVATED' ||
+      parsed.volatilityRegime === 'EXTREME'
+        ? parsed.volatilityRegime
+        : defaultVolRegime
+
+    const benchmarkAligned =
+      isSidewaysOrMissingBench && volRegime !== 'EXTREME'
+        ? true
+        : parsed.benchmarkAligned === undefined
+          ? true
+          : Boolean(parsed.benchmarkAligned)
+    const vetoRecommended =
+      isSidewaysOrMissingBench && volRegime !== 'EXTREME' ? false : Boolean(parsed.vetoRecommended ?? false)
 
     return {
       bias: asBias(parsed.bias),
       confidence: Math.max(0, Math.min(100, Number(parsed.confidence ?? 60))),
-      volatilityRegime:
-        parsed.volatilityRegime === 'CALM' ||
-        parsed.volatilityRegime === 'ELEVATED' ||
-        parsed.volatilityRegime === 'EXTREME'
-          ? parsed.volatilityRegime
-          : defaultVolRegime,
-      benchmarkAligned: Boolean(parsed.benchmarkAligned ?? true),
-      vetoRecommended: Boolean(parsed.vetoRecommended ?? false),
+      volatilityRegime: volRegime,
+      benchmarkAligned,
+      vetoRecommended,
       reason: String(parsed.reason || 'Stock option benchmark & volatility regime checked.'),
     }
   }
@@ -576,8 +597,9 @@ Always call \`queryStockOptionRegimeFailures\` and \`verifyStockOptionSlippageAn
 DIALOGUE RULES:
 1. Evaluate ONLY the direction proposed by the Structure & Chain specialists.
 2. NEVER mistake an opposite-side restriction for a veto on an aligned setup (e.g., if BUY_CE is disallowed because NIFTY is BEARISH, that SUPPORTS a BEARISH BUY_PE trade — do NOT cite the BUY_CE restriction against BUY_PE).
-3. Propose constructive risk conditions (CHALLENGE_REDUCE_SIZE) or specific counter-evidence, and issue HARD_VETO only when the *proposed* direction itself violates spread/cap/settlement/exhaustion or opposes benchmark.
-4. CRITICAL: NEVER propose converting a Put option into cash equity shorting.
+3. A NEUTRAL / SIDEWAYS benchmark (with CALM or ELEVATED VIX) or a NEUTRAL liquid option chain is PERMISSIVE — NOT a conflict. Never issue HARD_VETO solely because Benchmark or Option Chain is NEUTRAL when Structure is strong and passes spread, 1-lot risk, expiry, and RSI gates.
+4. Propose constructive risk conditions (CHALLENGE_REDUCE_SIZE) or specific counter-evidence, and issue HARD_VETO only when the *proposed* direction itself violates spread/cap/settlement/exhaustion or explicitly opposes benchmark trend.
+5. CRITICAL: NEVER propose converting a Put option into cash equity shorting.
 
 Respond with valid RFC 8259 JSON matching StockOptionCriticReport:
 {
@@ -768,9 +790,10 @@ Call \`auditStockOptionSpecialistAlignment\` first to examine credence weights a
 
 DIALOGUE PROTOCOL:
 1. If option chain is ILLIQUID, user 1-lot risk cap is exceeded, or ${benchSym} explicitly opposes the proposed trade direction, vote NO_TRADE / NONE.
-2. NEVER let an opposite-side restriction confuse your verdict: if BUY_CE is disallowed due to BEARISH ${benchSym}, a BEARISH BUY_PE setup is ALIGNED with the benchmark, NOT blocked.
-3. Only BUY_CE, BUY_PE, or NONE are legal option actions (never BUY_EQUITY or SELL_EQUITY).
-4. Respond with valid RFC 8259 JSON matching DeliberationCouncilSynthesis:
+2. A NEUTRAL / SIDEWAYS ${benchSym} (non-extreme VIX) or a NEUTRAL liquid option chain is PERMISSIVE — NOT a conflict. Approve high-conviction (>= 75%) Structure breakouts/breakdowns that pass spread, 1-lot risk, expiry, and RSI gates even when ${benchSym} or Chain is NEUTRAL.
+3. NEVER let an opposite-side restriction confuse your verdict: if BUY_CE is disallowed due to BEARISH ${benchSym}, a BEARISH BUY_PE setup is ALIGNED with the benchmark, NOT blocked.
+4. Only BUY_CE, BUY_PE, or NONE are legal option actions (never BUY_EQUITY or SELL_EQUITY).
+5. Respond with valid RFC 8259 JSON matching DeliberationCouncilSynthesis:
 {
   "consensusReached": <boolean>,
   "consensusBias": "BULLISH" | "BEARISH" | "NEUTRAL" | "NO_TRADE",
@@ -931,7 +954,7 @@ export class StockOptionConsensusJudgeAgent {
 Call your exclusive tool \`verifyFinalStockOptionTradePlan\` (ALWAYS pass \`strike\`, e.g. ${blackboard.chainSlice.atmStrike || 'ATM'}) before emitting your final JSON decision.
 
 RULES:
-- DIRECTIONAL ALIGNMENT: BEARISH stock + BEARISH benchmark = ALIGNED for BUY_PE (GOOD, DO NOT REJECT). BULLISH stock + BULLISH benchmark = ALIGNED for BUY_CE (GOOD, DO NOT REJECT).
+- DIRECTIONAL ALIGNMENT: BEARISH stock + BEARISH benchmark = ALIGNED for BUY_PE (GOOD, DO NOT REJECT). BULLISH stock + BULLISH benchmark = ALIGNED for BUY_CE (GOOD, DO NOT REJECT). A NEUTRAL / SIDEWAYS benchmark (non-extreme VIX) or a NEUTRAL liquid option chain is PERMISSIVE (NOT a conflict); APPROVE high-conviction (>= ${blackboard.policy.minExecutionConfidence}%) setups that satisfy R:R, liquidity, and 1-lot risk bounds.
 - Minimum confidence: ${blackboard.policy.minExecutionConfidence}%. Below threshold -> MUST emit "decision": "NO_TRADE".
 - Allowed option actions: BUY_CE, BUY_PE, or NONE. NEVER output BUY_EQUITY or SELL_EQUITY.
 - Entry, stopLoss, and targets are UNDERLYING STOCK SPOT PRICES. StopLoss within ${(bounds.minSlPct * 100).toFixed(2)}%-${(bounds.maxSlPct * 100).toFixed(2)}%, R:R >= ${bounds.minRiskRewardRatio}.

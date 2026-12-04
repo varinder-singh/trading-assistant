@@ -1092,6 +1092,7 @@ ${CONSENSUS_AGENT_PROMPT}
 4. \`entry\`, \`stopLoss\`, and \`targets\` MUST be on the underlying index scale near spot (${spot}).
    - BUY_CE: \`stopLoss < entry < targets[0] < targets[1]\`
    - BUY_PE: \`stopLoss > entry > targets[0] > targets[1]\`
+   - TARGET PROJECTION & REPAIR: When index breaks support/resistance cleanly, project realistic continuation targets (>= 1.6R) instead of placing firstTarget on nearby intraday support/resistance. If \`verifyFinalIndexTradePlan\` returns \`suggestedGeometry\` (meaning \`isHardRiskVeto === false\` and only R:R geometry failed), adopt realistic continuation targets and re-verify instead of abandoning an aligned setup!
 5. Respond with valid RFC 8259 JSON only matching AISuccessResponse:
 {
   "decision": "BUY" | "NO_TRADE",

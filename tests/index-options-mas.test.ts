@@ -599,4 +599,91 @@ describe('Phase 1: Isolated Index Options MAS & Full Agent Loops', () => {
     expect(capturedTools).toEqual(['inspectOpenIndexPositionMetrics'])
     expect(report.decision).toBe('UPDATE_SL')
   })
+
+  it('verifyFinalIndexTradePlan attaches >= 1.5R continuation suggestedGeometry on Gate 2 errors and omits it on Gate 1 hard vetoes', async () => {
+    const scoper = new IndexOptionsBlackboardScoper()
+    const raw = createSampleNiftyInput({
+      tf15m: {
+        timeframe: '15m',
+        price: 24500,
+        vwap: 24480,
+        rsi: 58,
+        support: 24460,
+        resistance: 24515,
+        atr14: 35,
+        trend: 'uptrend',
+      },
+    })
+    const { slice: optionsSlice, compactRows } = scoper.buildOptionsSlice(raw)
+    const bb: IndexOptionsBlackboard = {
+      runId: 'idx-geom-test',
+      claimVersion: 1,
+      symbol: 'NIFTY',
+      userId: '',
+      startedAtMs: 1000,
+      deadlineMs: 25000,
+      policy: DEFAULT_INDEX_OPTIONS_POLICY,
+      taskContract: {
+        contractId: 'tc_geom',
+        objective: 'Test',
+        constraints: [],
+        successCriteria: [],
+        escalationTrigger: 'Abstain',
+      },
+      preFlightGates: scoper.computePreFlightGates(raw, 'SCALPER'),
+      structureSlice: scoper.buildStructureSlice(raw),
+      optionsSlice,
+      macroSlice: scoper.buildMacroSlice(raw),
+      rawSwingPoints15m: [],
+      rawOptionRows: compactRows,
+      memoryContextTagged: createTaggedValue('none', 'UNTRUSTED_MEMORY', 'test'),
+      lifecycleState: 'succeeded',
+      activeAgent: 'SCALPER',
+      mathValidationErrors: [],
+      repairAttempts: 0,
+      traceSpans: [],
+    }
+
+    const judgeTools = IndexOptionsToolRegistry.buildJudgeTools(bb)
+    const verifyTool = judgeTools.find((t) => t.name === 'verifyFinalIndexTradePlan')!
+
+    // Gate 2 failure: firstTarget = nearby resistance 24515 (+15 pts) vs SL 24430 (70 pts risk) -> 0.21 R:R < 1.5
+    const repairableRes = (await verifyTool.execute({
+      decision: 'BUY',
+      optionAction: 'BUY_CE',
+      setup: 'TRUE_BREAKOUT',
+      confidence: 82,
+      entry: 24500,
+      stopLoss: 24430,
+      firstTarget: 24515,
+    })) as {
+      valid: boolean
+      isHardRiskVeto: boolean
+      suggestedGeometry?: {
+        suggestedTargets: number[]
+        targetRiskRewardRatio: number
+      }
+    }
+
+    expect(repairableRes.valid).toBe(false)
+    expect(repairableRes.isHardRiskVeto).toBe(false)
+    expect(repairableRes.suggestedGeometry).toBeDefined()
+    expect(repairableRes.suggestedGeometry?.targetRiskRewardRatio).toBeGreaterThanOrEqual(1.5)
+    expect(repairableRes.suggestedGeometry?.suggestedTargets[0]).toBeGreaterThan(24515)
+
+    // Gate 1 hard veto (confidence 60 < minExecutionConfidence 75) -> NO suggestedGeometry
+    const hardVetoRes = (await verifyTool.execute({
+      decision: 'BUY',
+      optionAction: 'BUY_CE',
+      setup: 'TRUE_BREAKOUT',
+      confidence: 60,
+      entry: 24500,
+      stopLoss: 24430,
+      firstTarget: 24620,
+    })) as { valid: boolean; isHardRiskVeto: boolean; suggestedGeometry?: unknown }
+
+    expect(hardVetoRes.valid).toBe(false)
+    expect(hardVetoRes.isHardRiskVeto).toBe(true)
+    expect(hardVetoRes.suggestedGeometry).toBeUndefined()
+  })
 })

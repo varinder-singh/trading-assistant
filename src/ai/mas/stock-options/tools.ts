@@ -336,17 +336,24 @@ export class StockOptionsToolRegistry {
             supportWall: c.supportWall,
             resistanceWall: c.resistanceWall,
             ivRank: c.ivRank,
-            contracts: rows.slice(0, 12).map((row) => ({
-              strike: row.strike,
-              type: row.type,
-              ltp: row.ltp,
-              spreadPct: row.spreadPct,
-              volume: row.volume,
-              oi: row.oi,
-              buildup: row.buildup,
-              delta: row.delta,
-              iv: row.iv,
-            })),
+            contracts: rows.slice(0, 12).map((row) => {
+              const oneLotRisk = Number((c.lotSize * row.ltp * c.optionStopLossPct).toFixed(2))
+              const withinRiskCap =
+                c.maxOptionRiskPerTrade === null || row.ltp <= 0 || oneLotRisk <= c.maxOptionRiskPerTrade
+              return {
+                strike: row.strike,
+                type: row.type,
+                ltp: row.ltp,
+                spreadPct: row.spreadPct,
+                volume: row.volume,
+                oi: row.oi,
+                buildup: row.buildup,
+                delta: row.delta,
+                iv: row.iv,
+                estimatedOneLotRisk: oneLotRisk,
+                withinRiskCap,
+              }
+            }),
           }
         },
       },

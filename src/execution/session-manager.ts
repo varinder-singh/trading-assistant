@@ -120,6 +120,66 @@ export function isEntrySpikeTriggered(params: {
   )
 }
 
+/**
+ * Gates Stock Option wave pullback queueing strictly on genuine intra-analysis option premium spikes
+ * so calm breakouts fill immediately while chasing spikes wait for a bounded retracement.
+ */
+export function shouldQueueStockOptionPullback(params: {
+  usePullbackQueue?: boolean | undefined
+  entryPrice: number
+  preLlmLtp?: number | undefined
+  spikeThresholdPct?: number | undefined
+  pullbackPct?: number | undefined
+}): { shouldQueue: boolean; triggerPrice: number; slippagePct: number } {
+  const { usePullbackQueue, entryPrice, preLlmLtp } = params
+  if (!usePullbackQueue || !preLlmLtp || preLlmLtp <= 0 || entryPrice <= 0) {
+    return { shouldQueue: false, triggerPrice: entryPrice, slippagePct: 0 }
+  }
+  const spikeThresholdPct = params.spikeThresholdPct ?? Number(process.env.STOCK_OPTION_SPIKE_THRESHOLD_PCT || 2.5)
+  const pullbackPct = params.pullbackPct ?? Number(process.env.STOCK_OPTION_PULLBACK_PCT || 0.03)
+  const slippagePct = ((entryPrice - preLlmLtp) / preLlmLtp) * 100
+  if (slippagePct <= spikeThresholdPct) {
+    return { shouldQueue: false, triggerPrice: entryPrice, slippagePct }
+  }
+  const triggerPrice = Math.max(0.05, Number(Math.max(preLlmLtp, entryPrice * (1 - pullbackPct)).toFixed(2)))
+  return { shouldQueue: true, triggerPrice, slippagePct }
+}
+
+/**
+ * Gates Cash Equity wave pullback queueing strictly on directional impulse slippage from signal price.
+ */
+export function shouldQueueEquityPullback(params: {
+  usePullbackQueue?: boolean | undefined
+  side: 'BUY' | 'SELL'
+  livePrice: number
+  signalEntryPrice: number
+  spikeThresholdPct?: number | undefined
+  pullbackPct?: number | undefined
+}): { shouldQueue: boolean; triggerPrice: number; slippagePct: number } {
+  const { usePullbackQueue, side, livePrice, signalEntryPrice } = params
+  if (!usePullbackQueue || !signalEntryPrice || signalEntryPrice <= 0 || livePrice <= 0) {
+    return { shouldQueue: false, triggerPrice: livePrice, slippagePct: 0 }
+  }
+  const spikeThresholdPct = params.spikeThresholdPct ?? Number(process.env.EQUITY_SPIKE_THRESHOLD_PCT || 0.35)
+  const pullbackPct = params.pullbackPct ?? Number(process.env.EQUITY_WAVE_PULLBACK_PCT || 0.0025)
+  const slippagePct =
+    side === 'SELL'
+      ? ((signalEntryPrice - livePrice) / signalEntryPrice) * 100
+      : ((livePrice - signalEntryPrice) / signalEntryPrice) * 100
+  if (slippagePct <= spikeThresholdPct) {
+    return { shouldQueue: false, triggerPrice: livePrice, slippagePct }
+  }
+  const rawTrigger =
+    side === 'SELL'
+      ? Math.min(signalEntryPrice, livePrice * (1 + pullbackPct))
+      : Math.max(signalEntryPrice, livePrice * (1 - pullbackPct))
+  return {
+    shouldQueue: true,
+    triggerPrice: Math.max(0.05, Number(rawTrigger.toFixed(2))),
+    slippagePct,
+  }
+}
+
 export class UserSession extends EventEmitter {
   public userId: string
   public accessToken: string
@@ -319,12 +379,16 @@ export class UserSession extends EventEmitter {
     }
 
     if (isOpeningBellFilterActive()) {
-      logger.info(`[UserSession] Opening bell filter active (09:15–09:30 IST). Skipping breakout for ${this.watchedSymbol}.`)
+      logger.info(
+        `[UserSession] Opening bell filter active (09:15–09:30 IST). Skipping breakout for ${this.watchedSymbol}.`
+      )
       return
     }
 
     if (isClosingBellFilterActive()) {
-      logger.info(`[UserSession] Closing bell filter active (15:15–15:30 IST). Skipping breakout for ${this.watchedSymbol}.`)
+      logger.info(
+        `[UserSession] Closing bell filter active (15:15–15:30 IST). Skipping breakout for ${this.watchedSymbol}.`
+      )
       return
     }
 
@@ -794,14 +858,8 @@ export class UserSession extends EventEmitter {
             stockOptionsRiskPerTrade: parseOptionalPositiveNumber(profile?.stockOptionsRiskPerTrade),
           })
 
-          const isDirectionalDecision =
-            result.decision.decision === 'BUY' || result.decision.decision === 'SELL'
-          const isTraded = isDirectionalDecision && result.decision.action !== 'NONE'
-
-          await scannerAlertRepo.updateStatus(cand.id, isTraded ? 'TRADED' : 'ANALYZED', {
-            decision: result.decision,
-            assetClass: result.assetClass,
-          })
+          const isDirectionalDecision = result.decision.decision === 'BUY' || result.decision.decision === 'SELL'
+          const hasActionableDecision = isDirectionalDecision && result.decision.action !== 'NONE'
 
           await analysisSnapshotRepo.saveSnapshot({
             userId: uId,
@@ -831,20 +889,32 @@ export class UserSession extends EventEmitter {
             tradingDate,
           })
 
-          if (!isTraded) return
+          let orderExecutedOrQueued = false
+          if (hasActionableDecision) {
+            const telemetry = {
+              context: result.context,
+              vix: result.vix,
+              usePullbackQueue:
+                profile?.enablePullbackEntry === true || process.env.ENABLE_WAVE_PULLBACK_ENTRY === 'true',
+            }
 
-          const telemetry = {
-            context: result.context,
-            vix: result.vix,
-            usePullbackQueue:
-              profile?.enablePullbackEntry === true || process.env.ENABLE_WAVE_PULLBACK_ENTRY === 'true',
+            if (result.assetClass === 'EQUITY' && allowsEquity) {
+              orderExecutedOrQueued = await this.executeSurfacedEquityOrder(cand, result.decision, telemetry)
+            } else if (result.assetClass === 'STOCK_OPTION' && allowsStockOptions && result.optionDetails) {
+              orderExecutedOrQueued = await this.executeSurfacedOptionOrder(
+                result.optionDetails,
+                result.decision,
+                cand,
+                telemetry
+              )
+            }
           }
 
-          if (result.assetClass === 'EQUITY' && allowsEquity) {
-            await this.executeSurfacedEquityOrder(cand, result.decision, telemetry)
-          } else if (result.assetClass === 'STOCK_OPTION' && allowsStockOptions && result.optionDetails) {
-            await this.executeSurfacedOptionOrder(result.optionDetails, result.decision, cand, telemetry)
-          }
+          await scannerAlertRepo.updateStatus(cand.id, orderExecutedOrQueued ? 'TRADED' : 'ANALYZED', {
+            decision: result.decision,
+            assetClass: result.assetClass,
+            ...(hasActionableDecision && !orderExecutedOrQueued ? { executionSkipped: true } : {}),
+          })
         } catch (evalErr: any) {
           logger.error(`[UserSession] Failed analysis for candidate ${cand.symbol}:`, evalErr.message || evalErr)
           await scannerAlertRepo.updateStatus(cand.id, 'EXPIRED', { error: evalErr.message })
@@ -864,11 +934,13 @@ export class UserSession extends EventEmitter {
     candidate: any,
     decision: any,
     telemetry?: { context?: any; vix?: any; usePullbackQueue?: boolean }
-  ): Promise<void> {
+  ): Promise<boolean> {
     const isShort = decision.action === 'SELL_EQUITY' || decision.decision === 'SELL'
     if (isShort && decision.holdingMode === 'CNC') {
-      logger.warn(`[UserSession] Skipping short equity trade for ${candidate.symbol}: SEBI prohibits CNC overnight shorting.`)
-      return
+      logger.warn(
+        `[UserSession] Skipping short equity trade for ${candidate.symbol}: SEBI prohibits CNC overnight shorting.`
+      )
+      return false
     }
 
     const side = isShort ? 'SELL' : 'BUY'
@@ -898,12 +970,21 @@ export class UserSession extends EventEmitter {
       aiIndexTargets: decision.targets,
     }
 
-    if (telemetry?.usePullbackQueue) {
-      await this.queueEquityWavePullbackOrder(candidate, side, entryPrice, decision, tradeContext)
-      return
+    const pullback = shouldQueueEquityPullback({
+      usePullbackQueue: telemetry?.usePullbackQueue,
+      side,
+      livePrice,
+      signalEntryPrice: decision.entryPrice,
+    })
+    if (pullback.shouldQueue) {
+      logger.info(
+        `⚡ [UserSession] Equity Spike Guard triggered for ${candidate.symbol}: CMP ₹${livePrice.toFixed(2)} vs Signal ₹${Number(decision.entryPrice).toFixed(2)} (+${pullback.slippagePct.toFixed(2)}%). Queueing Pullback Trigger @ ₹${pullback.triggerPrice.toFixed(2)}.`
+      )
+      await this.queueEquityWavePullbackOrder(candidate, side, pullback.triggerPrice, decision, tradeContext)
+      return true
     }
 
-    await this.paperTrader.placeOrder({
+    const res = await this.paperTrader.placeOrder({
       symbol: candidate.symbol,
       token: candidate.token,
       side,
@@ -911,24 +992,20 @@ export class UserSession extends EventEmitter {
       price: entryPrice,
       context: tradeContext,
     })
+    return res.success
   }
 
   /**
-   * Queues a Wave Pullback Limit Trigger Order for an equity candidate (-0.25% below spike for Long,
-   * +0.25% above breakdown for Short) with structural stop-loss invalidation protection.
+   * Queues a Wave Pullback Limit Trigger Order for an equity candidate using the spike-adjusted
+   * trigger price with structural stop-loss invalidation protection.
    */
   private async queueEquityWavePullbackOrder(
     candidate: any,
     side: 'BUY' | 'SELL',
-    entryPrice: number,
+    triggerPrice: number,
     decision: any,
     tradeContext: TradeContext
   ): Promise<void> {
-    const pullbackPct = Number(process.env.EQUITY_WAVE_PULLBACK_PCT || 0.0025)
-    const triggerPrice =
-      side === 'SELL'
-        ? Number((entryPrice * (1 + pullbackPct)).toFixed(2))
-        : Number((entryPrice * (1 - pullbackPct)).toFixed(2))
     const ttlMs = 15 * 60 * 1000
 
     await this.paperTrader.queuePendingOrder({
@@ -944,7 +1021,7 @@ export class UserSession extends EventEmitter {
       expiresAt: new Date(Date.now() + ttlMs),
       ttlMs,
       indexInvalidation: decision.stopLoss,
-      currentIndexPrice: entryPrice,
+      currentIndexPrice: decision.entryPrice || triggerPrice,
       riskRewardRatio: decision.riskRewardRatio || 1.5,
       baseSignalPrice: triggerPrice,
       context: {
@@ -971,11 +1048,17 @@ export class UserSession extends EventEmitter {
   }
 
   private async executeSurfacedOptionOrder(
-    option: { symbol: string; token: number; expiry?: Date; lotSize?: number },
+    option: {
+      symbol: string
+      token: number
+      expiry?: Date | undefined
+      lotSize?: number | undefined
+      preLlmLtp?: number | undefined
+    },
     decision: any,
     candidate?: any,
     telemetry?: { context?: any; vix?: any; usePullbackQueue?: boolean }
-  ): Promise<void> {
+  ): Promise<boolean> {
     logger.info(`[UserSession] Validating & Executing Stock Option Trade for ${option.symbol}...`)
     const quoteMap = await this.kc.getQuote([`NFO:${option.symbol}`])
     const quote = quoteMap[`NFO:${option.symbol}`]
@@ -983,7 +1066,7 @@ export class UserSession extends EventEmitter {
 
     if (entryPrice <= 0 || !this.isOptionLiquiditySufficient(quote)) {
       logger.warn(`[UserSession] Option ${option.symbol} skipped: stale/untraded quote or wide spread.`)
-      return
+      return false
     }
 
     const profile = await userRepo.getUserProfileByUserId(this.userId)
@@ -1001,13 +1084,12 @@ export class UserSession extends EventEmitter {
         logger.warn(
           `🛑 [UserSession] Option ${option.symbol} 1-lot risk (₹${estimatedRisk.toFixed(2)}) exceeds max risk cap (₹${maxOptionRisk}). Conversion of Put Option to naked cash short is PROHIBITED to prevent uncapped upside risk. Trade ABORTED.`
         )
-        return
+        return false
       }
       logger.info(
         `⚖️ [UserSession] Option ${option.symbol} 1-lot risk (₹${estimatedRisk.toFixed(2)}) exceeds max risk cap (₹${maxOptionRisk}). Routing to Cash Equity Long.`
       )
-      await this.executeSurfacedEquityOrder(candidate, decision, telemetry)
-      return
+      return this.executeSurfacedEquityOrder(candidate, decision, telemetry)
     }
 
     this.ticker.subscribe([option.token])
@@ -1029,12 +1111,20 @@ export class UserSession extends EventEmitter {
       aiTarget: Number((entryPrice * 1.35).toFixed(2)),
     }
 
-    if (telemetry?.usePullbackQueue) {
-      await this.queueStockOptionWavePullbackOrder(option, decision, entryPrice, lotSize, tradeContext)
-      return
+    const pullback = shouldQueueStockOptionPullback({
+      usePullbackQueue: telemetry?.usePullbackQueue,
+      entryPrice,
+      preLlmLtp: option.preLlmLtp,
+    })
+    if (pullback.shouldQueue) {
+      logger.info(
+        `⚡ [UserSession] Option Spike Guard triggered for ${option.symbol}: Live ₹${entryPrice.toFixed(2)} vs Pre-LLM ₹${option.preLlmLtp?.toFixed(2)} (+${pullback.slippagePct.toFixed(1)}%). Queueing Pullback Trigger @ ₹${pullback.triggerPrice.toFixed(2)}.`
+      )
+      await this.queueStockOptionWavePullbackOrder(option, decision, pullback.triggerPrice, lotSize, tradeContext)
+      return true
     }
 
-    await this.paperTrader.placeOrder({
+    const res = await this.paperTrader.placeOrder({
       symbol: option.symbol,
       token: option.token,
       strike: decision.strike || undefined,
@@ -1043,21 +1133,20 @@ export class UserSession extends EventEmitter {
       price: entryPrice,
       context: tradeContext,
     })
+    return res.success
   }
 
   /**
-   * Queues a Wave Pullback Limit Trigger Order for a Stock Option (-3% discount below the spike ask)
-   * so the system buys the retracement dip rather than chasing inflated option premiums.
+   * Queues a Wave Pullback Limit Trigger Order for a Stock Option at the bounded retracement
+   * triggerPrice when live ask surged above pre-analysis LTP.
    */
   private async queueStockOptionWavePullbackOrder(
-    option: { symbol: string; token: number; expiry?: Date; lotSize?: number },
+    option: { symbol: string; token: number; expiry?: Date | undefined; lotSize?: number | undefined },
     decision: any,
-    entryPrice: number,
+    triggerPrice: number,
     lotSize: number,
     tradeContext: TradeContext
   ): Promise<void> {
-    const pullbackPct = Number(process.env.STOCK_OPTION_PULLBACK_PCT || 0.03)
-    const triggerPrice = Math.max(0.05, Number((entryPrice * (1 - pullbackPct)).toFixed(2)))
     const ttlMs = 15 * 60 * 1000
 
     await this.paperTrader.queuePendingOrder({
@@ -1113,8 +1202,9 @@ export class UserSession extends EventEmitter {
   }
 }
 
-class SessionManager {
+export class SessionManager {
   private sessions = new Map<string, UserSession>()
+  private initializingSessions = new Map<string, Promise<UserSession>>()
 
   async getSession(
     userId: string,
@@ -1122,17 +1212,34 @@ class SessionManager {
     apiKey: string,
     tradeMode: 'PAPER' | 'REAL' = 'PAPER'
   ): Promise<UserSession> {
-    if (this.sessions.has(userId)) {
-      const session = this.sessions.get(userId)!
+    const existing = this.sessions.get(userId)
+    if (existing) {
+      existing.paperTrader.setTradeMode(tradeMode)
+      existing.updateToken(accessToken, apiKey)
+      return existing
+    }
+
+    const inFlight = this.initializingSessions.get(userId)
+    if (inFlight) {
+      const session = await inFlight
       session.paperTrader.setTradeMode(tradeMode)
       session.updateToken(accessToken, apiKey)
       return session
     }
 
-    const session = new UserSession(userId, accessToken, apiKey, tradeMode)
-    await session.initialize()
-    this.sessions.set(userId, session)
-    return session
+    const initPromise = (async () => {
+      const session = new UserSession(userId, accessToken, apiKey, tradeMode)
+      await session.initialize()
+      this.sessions.set(userId, session)
+      return session
+    })()
+
+    this.initializingSessions.set(userId, initPromise)
+    try {
+      return await initPromise
+    } finally {
+      this.initializingSessions.delete(userId)
+    }
   }
 
   removeSession(userId: string) {
