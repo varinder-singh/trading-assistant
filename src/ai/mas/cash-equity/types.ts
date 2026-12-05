@@ -32,6 +32,7 @@ export interface CashEquityPolicyConfig {
   readonly maxRsi15mForLong: number
   readonly minRsi5mForShort: number
   readonly maxRsi5mForLong: number
+  readonly minBenchmarkMovePct: number
   readonly maxIntradayTargetPct: number
   readonly intradayBounds: CashEquityRiskBounds
   readonly swingBounds: CashEquityRiskBounds
@@ -45,6 +46,7 @@ export const DEFAULT_CASH_EQUITY_POLICY: CashEquityPolicyConfig = Object.freeze(
   maxRsi15mForLong: 75,
   minRsi5mForShort: 20,
   maxRsi5mForLong: 80,
+  minBenchmarkMovePct: 0.2,
   maxIntradayTargetPct: 0.05,
   intradayBounds: Object.freeze({
     minSlPct: 0.004,
@@ -121,6 +123,7 @@ export interface EquityBenchmarkSlice {
         readonly symbol: string
         readonly trend15m: string
         readonly rsi15m: number
+        readonly changePct?: number | undefined
         readonly relativeStrength?: number | undefined
       }
     | undefined

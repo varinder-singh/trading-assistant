@@ -440,6 +440,25 @@ describe('Phase 2: Market-Agnostic Cash Equity MAS (NSE & US Alpaca)', () => {
     })
     expect(scoper.computePreFlightGates(nonShortableMargin).allowedActions).not.toContain('SELL_EQUITY')
 
+    // Strict intraday benchmark alignment (+/- 0.20% move blocks counter-trend equity entries even when 15m trend label is SIDEWAYS)
+    const niftyUpBlocksShort = scoper.computePreFlightGates(
+      createSampleEquityInput({ benchmark: { symbol: 'NIFTY', trend15m: 'SIDEWAYS', changePct: 0.35 } })
+    )
+    expect(niftyUpBlocksShort.allowedActions).toContain('BUY_EQUITY')
+    expect(niftyUpBlocksShort.allowedActions).not.toContain('SELL_EQUITY')
+
+    const niftyDownBlocksLong = scoper.computePreFlightGates(
+      createSampleEquityInput({ benchmark: { symbol: 'NIFTY', trend15m: 'SIDEWAYS', changePct: -0.35 } })
+    )
+    expect(niftyDownBlocksLong.allowedActions).toContain('SELL_EQUITY')
+    expect(niftyDownBlocksLong.allowedActions).not.toContain('BUY_EQUITY')
+
+    const niftyFlatPermitsBoth = scoper.computePreFlightGates(
+      createSampleEquityInput({ benchmark: { symbol: 'NIFTY', trend15m: 'SIDEWAYS', changePct: 0.1 } })
+    )
+    expect(niftyFlatPermitsBoth.allowedActions).toContain('BUY_EQUITY')
+    expect(niftyFlatPermitsBoth.allowedActions).toContain('SELL_EQUITY')
+
     const capturedPrompts: string[] = []
     let estRunwayMins = -1
 

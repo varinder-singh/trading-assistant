@@ -1,127 +1,20 @@
-import { computePctChange, parseIstTimestampMs, roundTo } from './math.js'
-import type {
-  ArchivedTradeRecord,
-  ForensicCandle,
-  ProfitRatchetRule,
-  StrategyTradeSimulation,
-  StrategyVariantConfig,
-  StrategyVariantSummary,
+import { getRatchetedStopLoss, getShortRatchetedStopLoss } from '../execution/expiry-risk-profile.js'
+import { getAssetClassProfile, getVariantsForAssetClass, isBearishTrade } from './asset-class-profiles.js'
+import { parseIstTimestampMs, roundTo } from './math.js'
+import {
+  BACKTEST_ASSET_CLASSES,
+  type ArchivedTradeRecord,
+  type BacktestAssetClass,
+  type ForensicCandle,
+  type ProfitRatchetRule,
+  type StrategyTradeSimulation,
+  type StrategyVariantConfig,
+  type StrategyVariantSummary,
 } from './types.js'
 
-const BASELINE_RATCHET_TIERS: readonly ProfitRatchetRule[] = [
-  { minPeakGainPct: 0.2, lockPeakGainRatio: 0.8 },
-  { minPeakGainPct: 0.14, lockPeakGainRatio: 0.7 },
-  { minPeakGainPct: 0.09, lockPeakGainRatio: 0.55 },
-  { minPeakGainPct: 0.05, lockPeakGainRatio: 0.2 },
-]
+export const DEFAULT_STRATEGY_VARIANTS: readonly StrategyVariantConfig[] = getVariantsForAssetClass('STOCK_OPTION')
 
-const WIDER_RATCHET_TIERS: readonly ProfitRatchetRule[] = [
-  { minPeakGainPct: 0.35, lockPeakGainRatio: 0.75 },
-  { minPeakGainPct: 0.26, lockPeakGainRatio: 0.65 },
-  { minPeakGainPct: 0.18, lockPeakGainRatio: 0.5 },
-  { minPeakGainPct: 0.12, lockPeakGainRatio: 0.25 },
-]
-
-export const DEFAULT_STRATEGY_VARIANTS: readonly StrategyVariantConfig[] = [
-  {
-    id: 'BASELINE_LIVE',
-    name: 'Baseline Live (Current)',
-    description: '+5/+9/+14/+20 ratchet, -20% SL, 60m stagnation, RSI 25/75, no underlying SL',
-    ratchetTiers: BASELINE_RATCHET_TIERS,
-    hardStopLossPct: 0.2,
-    stagnationCutoffMins: 60,
-    stagnationMinGainPct: 0.04,
-    useUnderlyingInvalidation: false,
-    minRsiForPut: 25,
-    maxRsiForCall: 75,
-    requireBenchmarkAlignment: false,
-    minBenchmarkMovePct: 0.2,
-  },
-  {
-    id: 'WIDER_RATCHET',
-    name: 'Wider Ratchet (+12% Arm)',
-    description: '+12/+18/+26/+35 ratchet locking 25%/50%/65%/75% of peak gain',
-    ratchetTiers: WIDER_RATCHET_TIERS,
-    hardStopLossPct: 0.2,
-    stagnationCutoffMins: 60,
-    stagnationMinGainPct: 0.04,
-    useUnderlyingInvalidation: false,
-    minRsiForPut: 25,
-    maxRsiForCall: 75,
-    requireBenchmarkAlignment: false,
-    minBenchmarkMovePct: 0.2,
-  },
-  {
-    id: 'UNDERLYING_SL_GUARD',
-    name: 'Underlying Structural SL',
-    description: 'Baseline rules plus immediate exit when underlying spot breaks decision stopLoss',
-    ratchetTiers: BASELINE_RATCHET_TIERS,
-    hardStopLossPct: 0.2,
-    stagnationCutoffMins: 60,
-    stagnationMinGainPct: 0.04,
-    useUnderlyingInvalidation: true,
-    minRsiForPut: 25,
-    maxRsiForCall: 75,
-    requireBenchmarkAlignment: false,
-    minBenchmarkMovePct: 0.2,
-  },
-  {
-    id: 'STAGNATION_30M',
-    name: '30m Stagnation Cutoff',
-    description: 'Exit flat/underperforming options (< +4%) after 30 minutes to curb theta decay',
-    ratchetTiers: BASELINE_RATCHET_TIERS,
-    hardStopLossPct: 0.2,
-    stagnationCutoffMins: 30,
-    stagnationMinGainPct: 0.04,
-    useUnderlyingInvalidation: false,
-    minRsiForPut: 25,
-    maxRsiForCall: 75,
-    requireBenchmarkAlignment: false,
-    minBenchmarkMovePct: 0.2,
-  },
-  {
-    id: 'STRICT_RSI_35_65',
-    name: 'Strict RSI (35/65)',
-    description: 'Block oversold PE (<35) and overbought CE (>65) exhaustion entries',
-    ratchetTiers: BASELINE_RATCHET_TIERS,
-    hardStopLossPct: 0.2,
-    stagnationCutoffMins: 60,
-    stagnationMinGainPct: 0.04,
-    useUnderlyingInvalidation: false,
-    minRsiForPut: 35,
-    maxRsiForCall: 65,
-    requireBenchmarkAlignment: false,
-    minBenchmarkMovePct: 0.2,
-  },
-  {
-    id: 'BENCHMARK_ALIGNED',
-    name: 'NIFTY Aligned Only',
-    description: 'Block PE when NIFTY is up >+0.20% from open and CE when down <-0.20%',
-    ratchetTiers: BASELINE_RATCHET_TIERS,
-    hardStopLossPct: 0.2,
-    stagnationCutoffMins: 60,
-    stagnationMinGainPct: 0.04,
-    useUnderlyingInvalidation: false,
-    minRsiForPut: 25,
-    maxRsiForCall: 75,
-    requireBenchmarkAlignment: true,
-    minBenchmarkMovePct: 0.2,
-  },
-  {
-    id: 'COMBINED_DISCIPLINED',
-    name: 'Combined Disciplined',
-    description: 'Wider ratchet + underlying SL + 30m stagnation + RSI 32/68 + NIFTY alignment',
-    ratchetTiers: WIDER_RATCHET_TIERS,
-    hardStopLossPct: 0.2,
-    stagnationCutoffMins: 30,
-    stagnationMinGainPct: 0.04,
-    useUnderlyingInvalidation: true,
-    minRsiForPut: 32,
-    maxRsiForCall: 68,
-    requireBenchmarkAlignment: true,
-    minBenchmarkMovePct: 0.2,
-  },
-]
+type VariantAdaptationMode = 'ADAPT_BY_CLASS' | 'EXPLICIT_CONFIG'
 
 interface SimulationBarState {
   readonly peakPrice: number
@@ -131,9 +24,16 @@ interface SimulationBarState {
   readonly exitReason: string | null
 }
 
+function computeTradeReturnPct(side: ArchivedTradeRecord['side'], exitPrice: number, entryPrice: number): number {
+  if (entryPrice <= 0) return 0
+  const rawPct =
+    side === 'SELL' ? ((entryPrice - exitPrice) / entryPrice) * 100 : ((exitPrice - entryPrice) / entryPrice) * 100
+  return roundTo(rawPct, 2)
+}
+
 /**
  * Deterministically simulates candidate entry and exit strategy variants over archived
- * 1-minute Zerodha candles to quantify win rate, expectancy, drawdown, and PnL edge.
+ * 1-minute Zerodha candles per asset class (`INDEX_OPTION`, `STOCK_OPTION`, `EQUITY`).
  */
 export class StrategyBacktestRunner {
   public evaluateVariants(
@@ -143,14 +43,36 @@ export class StrategyBacktestRunner {
   ): StrategyVariantSummary[] {
     const candlesByToken = this.groupCandlesByToken(candles)
     const candlesBySymbol = this.groupCandlesBySymbol(candles)
+    const mode: VariantAdaptationMode = variants === DEFAULT_STRATEGY_VARIANTS ? 'ADAPT_BY_CLASS' : 'EXPLICIT_CONFIG'
     const rawSummaries = variants.map((variant) =>
-      this.evaluateSingleVariant(variant, trades, candlesByToken, candlesBySymbol)
+      this.evaluateSingleVariant(variant, trades, candlesByToken, candlesBySymbol, mode)
     )
     const baselinePnl = rawSummaries[0]?.netPnl ?? 0
     return rawSummaries.map((summary) => ({
       ...summary,
       pnlDeltaVsBaseline: roundTo(summary.netPnl - baselinePnl, 2),
     }))
+  }
+
+  public evaluateByAssetClass(
+    trades: readonly ArchivedTradeRecord[],
+    candles: readonly ForensicCandle[]
+  ): Record<BacktestAssetClass, StrategyVariantSummary[]> {
+    const candlesByToken = this.groupCandlesByToken(candles)
+    const candlesBySymbol = this.groupCandlesBySymbol(candles)
+    return BACKTEST_ASSET_CLASSES.reduce(
+      (acc, assetClass) => {
+        const classTrades = trades.filter((t) => t.assetClass === assetClass)
+        const variants = getVariantsForAssetClass(assetClass)
+        const raw = variants.map((variant) =>
+          this.evaluateSingleVariant(variant, classTrades, candlesByToken, candlesBySymbol, 'EXPLICIT_CONFIG')
+        )
+        const base = raw[0]?.netPnl ?? 0
+        acc[assetClass] = raw.map((s) => ({ ...s, pnlDeltaVsBaseline: roundTo(s.netPnl - base, 2) }))
+        return acc
+      },
+      {} as Record<BacktestAssetClass, StrategyVariantSummary[]>
+    )
   }
 
   public simulateTradeForVariant(
@@ -162,24 +84,47 @@ export class StrategyBacktestRunner {
     const skipReason = this.checkEntryFilter(trade, variant, candlesBySymbol)
     if (skipReason) return this.buildSkippedSimulation(trade, skipReason)
 
-    const optionCandles = this.resolveOptionStream(trade, candlesByToken, candlesBySymbol)
-    if (optionCandles.length === 0) return this.buildFallbackSimulation(trade)
+    const priceStream = this.resolvePriceStream(trade, candlesByToken, candlesBySymbol)
+    if (priceStream.length === 0) return this.buildFallbackSimulation(trade)
 
     const underlyingSlTime = this.resolveUnderlyingSlCrossTime(trade, variant, candlesBySymbol)
-    const finalState = this.stepCandles(trade, variant, optionCandles, underlyingSlTime)
-    return this.buildCompletedSimulation(trade, optionCandles, finalState)
+    const finalState = this.stepCandles(trade, variant, priceStream, underlyingSlTime)
+    return this.buildCompletedSimulation(trade, priceStream, finalState)
   }
 
   private evaluateSingleVariant(
     variant: StrategyVariantConfig,
     trades: readonly ArchivedTradeRecord[],
     candlesByToken: ReadonlyMap<number, readonly ForensicCandle[]>,
-    candlesBySymbol: ReadonlyMap<string, readonly ForensicCandle[]>
+    candlesBySymbol: ReadonlyMap<string, readonly ForensicCandle[]>,
+    mode: VariantAdaptationMode
   ): StrategyVariantSummary {
-    const sims = trades.map((trade) => this.simulateTradeForVariant(trade, variant, candlesByToken, candlesBySymbol))
+    const sims = trades.map((trade) => {
+      const effectiveVariant = mode === 'ADAPT_BY_CLASS' ? this.adaptVariantForTrade(trade, variant) : variant
+      return this.simulateTradeForVariant(trade, effectiveVariant, candlesByToken, candlesBySymbol)
+    })
     const takenSims = sims.filter((sim) => sim.taken)
-    const stats = this.aggregateStats(takenSims)
-    return this.toVariantSummary(variant, takenSims.length, sims.length - takenSims.length, stats)
+    return this.toVariantSummary(
+      variant,
+      takenSims.length,
+      sims.length - takenSims.length,
+      this.aggregateStats(takenSims)
+    )
+  }
+
+  private adaptVariantForTrade(trade: ArchivedTradeRecord, variant: StrategyVariantConfig): StrategyVariantConfig {
+    if (trade.assetClass === 'STOCK_OPTION') return variant
+    const matched = getVariantsForAssetClass(trade.assetClass).find((v) => v.id === variant.id)
+    if (matched) return matched
+
+    const p = getAssetClassProfile(trade.assetClass)
+    return {
+      ...variant,
+      ratchetTiers: p.baselineRatchetTiers,
+      hardStopLossPct: p.defaultHardStopLossPct,
+      stagnationCutoffMins: variant.id.startsWith('STAGNATION_') ? p.tightStagnationMins : p.baselineStagnationMins,
+      stagnationMinGainPct: p.stagnationMinGainPct,
+    }
   }
 
   private checkEntryFilter(
@@ -195,9 +140,9 @@ export class StrategyBacktestRunner {
 
   private checkRsiBounds(trade: ArchivedTradeRecord, variant: StrategyVariantConfig): string | null {
     if (trade.rsi15m === null) return null
-    const isPut = trade.setup === 'BUY_PE' || trade.symbol.endsWith('PE')
-    if (isPut && trade.rsi15m < variant.minRsiForPut) return `RSI_${trade.rsi15m}_BELOW_${variant.minRsiForPut}`
-    if (!isPut && trade.rsi15m > variant.maxRsiForCall) return `RSI_${trade.rsi15m}_ABOVE_${variant.maxRsiForCall}`
+    const bearish = isBearishTrade(trade)
+    if (bearish && trade.rsi15m < variant.minRsiForPut) return `RSI_${trade.rsi15m}_BELOW_${variant.minRsiForPut}`
+    if (!bearish && trade.rsi15m > variant.maxRsiForCall) return `RSI_${trade.rsi15m}_ABOVE_${variant.maxRsiForCall}`
     return null
   }
 
@@ -211,14 +156,14 @@ export class StrategyBacktestRunner {
 
     const dayOpen = niftyCandles[0]!.open
     const currentBar = this.findLastCandleBefore(niftyCandles, trade.openedAtMs) ?? niftyCandles[0]!
-    const movePct = computePctChange(currentBar.close, dayOpen)
-    const isPut = trade.setup === 'BUY_PE' || trade.symbol.endsWith('PE')
-    if (isPut && movePct > variant.minBenchmarkMovePct) return `NIFTY_BULLISH_+${movePct}%`
-    if (!isPut && movePct < -variant.minBenchmarkMovePct) return `NIFTY_BEARISH_${movePct}%`
+    const movePct = computeTradeReturnPct('BUY', currentBar.close, dayOpen)
+    const bearish = isBearishTrade(trade)
+    if (bearish && movePct > variant.minBenchmarkMovePct) return `NIFTY_BULLISH_+${movePct}%`
+    if (!bearish && movePct < -variant.minBenchmarkMovePct) return `NIFTY_BEARISH_${movePct}%`
     return null
   }
 
-  private resolveOptionStream(
+  private resolvePriceStream(
     trade: ArchivedTradeRecord,
     candlesByToken: ReadonlyMap<number, readonly ForensicCandle[]>,
     candlesBySymbol: ReadonlyMap<string, readonly ForensicCandle[]>
@@ -235,28 +180,50 @@ export class StrategyBacktestRunner {
   ): number | null {
     if (!variant.useUnderlyingInvalidation || !trade.underlyingStopLoss) return null
     const stream = (candlesBySymbol.get(trade.underlyingSymbol) ?? []).filter((c) => c.candleTimeMs > trade.openedAtMs)
-    const isPut = trade.setup === 'BUY_PE' || trade.symbol.endsWith('PE')
-    const cross = stream.find((c) => (isPut ? c.high >= trade.underlyingStopLoss! : c.low <= trade.underlyingStopLoss!))
+    const bearish = isBearishTrade(trade)
+    const cross = stream.find((c) =>
+      bearish ? c.high >= trade.underlyingStopLoss! : c.low <= trade.underlyingStopLoss!
+    )
     return cross?.candleTimeMs ?? null
   }
 
   private stepCandles(
     trade: ArchivedTradeRecord,
     variant: StrategyVariantConfig,
-    optionCandles: readonly ForensicCandle[],
+    priceStream: readonly ForensicCandle[],
     underlyingSlTimeMs: number | null
   ): SimulationBarState {
     const initial: SimulationBarState = {
       peakPrice: trade.entryPrice,
-      currentStopLoss: roundTo(trade.entryPrice * (1 - variant.hardStopLossPct), 2),
+      currentStopLoss: this.resolveInitialStopLoss(trade, variant),
       exitPrice: null,
       exitTimeMs: null,
       exitReason: null,
     }
-    return optionCandles.reduce(
+    return priceStream.reduce(
       (state, candle) => this.advanceBar(state, candle, trade, variant, underlyingSlTimeMs),
       initial
     )
+  }
+
+  private resolveInitialStopLoss(trade: ArchivedTradeRecord, variant: StrategyVariantConfig): number {
+    const fallback =
+      trade.side === 'SELL'
+        ? roundTo(trade.entryPrice * (1 + variant.hardStopLossPct), 2)
+        : roundTo(trade.entryPrice * (1 - variant.hardStopLossPct), 2)
+    if (trade.assetClass !== 'EQUITY' || trade.entryPrice <= 0) return fallback
+
+    const recorded = trade.aiOptionStopLoss ?? trade.underlyingStopLoss
+    if (!recorded || recorded <= 0) return fallback
+
+    const isProtective = trade.side === 'SELL' ? recorded > trade.entryPrice : recorded < trade.entryPrice
+    const distPct = Math.abs(recorded - trade.entryPrice) / trade.entryPrice
+    if (!isProtective || distPct > 0.025) return fallback
+
+    const effectiveSlPct = Math.min(distPct, variant.hardStopLossPct)
+    return trade.side === 'SELL'
+      ? roundTo(trade.entryPrice * (1 + effectiveSlPct), 2)
+      : roundTo(trade.entryPrice * (1 - effectiveSlPct), 2)
   }
 
   private advanceBar(
@@ -267,13 +234,22 @@ export class StrategyBacktestRunner {
     underlyingSlTimeMs: number | null
   ): SimulationBarState {
     if (state.exitPrice !== null) return state
-
     if (underlyingSlTimeMs !== null && candle.candleTimeMs >= underlyingSlTimeMs) {
       return { ...state, exitPrice: candle.close, exitTimeMs: candle.candleTimeMs, exitReason: 'UNDERLYING_SL' }
     }
+    return trade.side === 'SELL'
+      ? this.advanceShortBar(state, candle, trade, variant)
+      : this.advanceLongBar(state, candle, trade, variant)
+  }
 
+  private advanceLongBar(
+    state: SimulationBarState,
+    candle: ForensicCandle,
+    trade: ArchivedTradeRecord,
+    variant: StrategyVariantConfig
+  ): SimulationBarState {
     const nextPeak = Math.max(state.peakPrice, candle.high)
-    const nextSl = this.computeUpdatedStop(state.currentStopLoss, trade.entryPrice, nextPeak, variant.ratchetTiers)
+    const nextSl = this.computeUpdatedLongStop(state.currentStopLoss, trade.entryPrice, nextPeak, variant.ratchetTiers)
     if (candle.low <= nextSl) {
       const reason = nextSl > trade.entryPrice ? 'TRAILING_SL' : 'HARD_SL'
       return {
@@ -284,7 +260,27 @@ export class StrategyBacktestRunner {
         exitReason: reason,
       }
     }
+    return this.checkBarStagnation(state, nextPeak, nextSl, candle, trade, variant)
+  }
 
+  private advanceShortBar(
+    state: SimulationBarState,
+    candle: ForensicCandle,
+    trade: ArchivedTradeRecord,
+    variant: StrategyVariantConfig
+  ): SimulationBarState {
+    const nextPeak = Math.min(state.peakPrice, candle.low)
+    const nextSl = this.computeUpdatedShortStop(state.currentStopLoss, trade.entryPrice, nextPeak, variant.ratchetTiers)
+    if (candle.high >= nextSl) {
+      const reason = nextSl < trade.entryPrice ? 'TRAILING_SL' : 'HARD_SL'
+      return {
+        peakPrice: nextPeak,
+        currentStopLoss: nextSl,
+        exitPrice: nextSl,
+        exitTimeMs: candle.candleTimeMs,
+        exitReason: reason,
+      }
+    }
     return this.checkBarStagnation(state, nextPeak, nextSl, candle, trade, variant)
   }
 
@@ -298,7 +294,10 @@ export class StrategyBacktestRunner {
   ): SimulationBarState {
     const holdMs = candle.candleTimeMs - trade.openedAtMs
     const cutoffMs = variant.stagnationCutoffMins * 60_000
-    const gainFraction = (candle.close - trade.entryPrice) / trade.entryPrice
+    const gainFraction =
+      trade.side === 'SELL'
+        ? (trade.entryPrice - candle.close) / trade.entryPrice
+        : (candle.close - trade.entryPrice) / trade.entryPrice
     if (holdMs >= cutoffMs && gainFraction < variant.stagnationMinGainPct) {
       return {
         peakPrice,
@@ -311,40 +310,47 @@ export class StrategyBacktestRunner {
     return { ...state, peakPrice, currentStopLoss }
   }
 
-  private computeUpdatedStop(
+  private computeUpdatedLongStop(
     currentSl: number,
     entryPrice: number,
     peakPrice: number,
     tiers: readonly ProfitRatchetRule[]
   ): number {
-    const peakGain = peakPrice - entryPrice
-    if (peakGain <= 0 || entryPrice <= 0) return currentSl
-    const matched = tiers.find((tier) => peakGain / entryPrice >= tier.minPeakGainPct)
-    if (!matched) return currentSl
-    const ratcheted = roundTo(entryPrice + peakGain * matched.lockPeakGainRatio, 2)
-    return Math.max(currentSl, ratcheted)
+    const result = getRatchetedStopLoss(entryPrice, peakPrice, tiers)
+    return result ? Math.max(currentSl, result.targetSl) : currentSl
+  }
+
+  private computeUpdatedShortStop(
+    currentSl: number,
+    entryPrice: number,
+    peakLowPrice: number,
+    tiers: readonly ProfitRatchetRule[]
+  ): number {
+    const result = getShortRatchetedStopLoss(entryPrice, peakLowPrice, tiers)
+    return result ? Math.min(currentSl, result.targetSl) : currentSl
   }
 
   private buildCompletedSimulation(
     trade: ArchivedTradeRecord,
-    optionCandles: readonly ForensicCandle[],
+    priceStream: readonly ForensicCandle[],
     finalState: SimulationBarState
   ): StrategyTradeSimulation {
-    const lastBar = optionCandles[optionCandles.length - 1]!
+    const lastBar = priceStream[priceStream.length - 1]!
     const exitPrice = finalState.exitPrice ?? lastBar.close
     const exitTimeMs = finalState.exitTimeMs ?? lastBar.candleTimeMs
     const exitReason = finalState.exitReason ?? 'EOD_CLOSE'
-    const simulatedPnl = roundTo((exitPrice - trade.entryPrice) * trade.quantity, 2)
+    const pnlDelta = trade.side === 'SELL' ? trade.entryPrice - exitPrice : exitPrice - trade.entryPrice
 
     return {
       tradeId: trade.id,
       symbol: trade.symbol,
       taken: true,
+      usedFallbackCandles: false,
       skipReason: null,
       simulatedExitPrice: exitPrice,
       simulatedExitReason: exitReason,
-      simulatedPnl,
-      simulatedPnlPct: computePctChange(exitPrice, trade.entryPrice),
+      simulatedPnl: roundTo(pnlDelta * trade.quantity, 2),
+      simulatedPnlPct: computeTradeReturnPct(trade.side, exitPrice, trade.entryPrice),
       holdMins: roundTo(Math.max(0, (exitTimeMs - trade.openedAtMs) / 60_000), 1),
     }
   }
@@ -354,6 +360,7 @@ export class StrategyBacktestRunner {
       tradeId: trade.id,
       symbol: trade.symbol,
       taken: false,
+      usedFallbackCandles: false,
       skipReason,
       simulatedExitPrice: 0,
       simulatedExitReason: skipReason,
@@ -368,6 +375,7 @@ export class StrategyBacktestRunner {
       tradeId: trade.id,
       symbol: trade.symbol,
       taken: true,
+      usedFallbackCandles: true,
       skipReason: null,
       simulatedExitPrice: trade.exitPrice,
       simulatedExitReason: trade.exitReason,
@@ -385,19 +393,25 @@ export class StrategyBacktestRunner {
       2
     )
     const grossLoss = roundTo(Math.abs(losses.reduce((sum, s) => sum + s.simulatedPnl, 0)), 2)
-    const netPnl = roundTo(grossProfit - grossLoss, 2)
-    const maxDrawdown = this.computeMaxDrawdown(takenSims)
-    return { wins: wins.length, losses: losses.length, grossProfit, grossLoss, netPnl, maxDrawdown }
+    return {
+      wins: wins.length,
+      losses: losses.length,
+      grossProfit,
+      grossLoss,
+      netPnl: roundTo(grossProfit - grossLoss, 2),
+      maxDrawdown: this.computeMaxDrawdown(takenSims),
+    }
   }
 
   private computeMaxDrawdown(takenSims: readonly StrategyTradeSimulation[]): number {
-    const initial = { equity: 0, peak: 0, maxDd: 0 }
-    const result = takenSims.reduce((acc, sim) => {
-      const nextEq = acc.equity + sim.simulatedPnl
-      const nextPeak = Math.max(acc.peak, nextEq)
-      const nextDd = Math.max(acc.maxDd, nextPeak - nextEq)
-      return { equity: nextEq, peak: nextPeak, maxDd: nextDd }
-    }, initial)
+    const result = takenSims.reduce(
+      (acc, sim) => {
+        const nextEq = acc.equity + sim.simulatedPnl
+        const nextPeak = Math.max(acc.peak, nextEq)
+        return { equity: nextEq, peak: nextPeak, maxDd: Math.max(acc.maxDd, nextPeak - nextEq) }
+      },
+      { equity: 0, peak: 0, maxDd: 0 }
+    )
     return roundTo(result.maxDd, 2)
   }
 

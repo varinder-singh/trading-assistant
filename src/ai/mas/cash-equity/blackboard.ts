@@ -315,12 +315,15 @@ export class CashEquityBlackboardScoper {
       rsi5m: Number(tf5m.rsi ?? tf5m.rsi14 ?? 50),
       benchmarkSymbol: bench?.symbol ?? 'BENCHMARK',
       benchmarkTrend: (bench?.trend15m ?? '').toUpperCase(),
+      benchmarkChangePct: Number(bench?.changePct ?? 0),
     }
   }
 
   private evaluateDirectionalBlocks(metrics: ReturnType<typeof this.extractGateMetrics>) {
-    const benchmarkBlocksLong = metrics.benchmarkTrend.includes('BEAR')
-    const benchmarkBlocksShort = metrics.benchmarkTrend.includes('BULL')
+    const benchmarkBlocksLong =
+      metrics.benchmarkTrend.includes('BEAR') || metrics.benchmarkChangePct < -this.policy.minBenchmarkMovePct
+    const benchmarkBlocksShort =
+      metrics.benchmarkTrend.includes('BULL') || metrics.benchmarkChangePct > this.policy.minBenchmarkMovePct
     const rsiBlocksLong = metrics.rsi15m > this.policy.maxRsi15mForLong || metrics.rsi5m > this.policy.maxRsi5mForLong
     const rsiBlocksShort =
       metrics.rsi15m < this.policy.minRsi15mForShort || metrics.rsi5m < this.policy.minRsi5mForShort
@@ -332,7 +335,7 @@ export class CashEquityBlackboardScoper {
     const longBlocks = [
       ...(benchmarkBlocksLong
         ? [
-            `Benchmark (${metrics.benchmarkSymbol}) is ${metrics.benchmarkTrend}; buying equities against downtrend is blocked.`,
+            `Benchmark (${metrics.benchmarkSymbol}) is ${metrics.benchmarkTrend} (${metrics.benchmarkChangePct >= 0 ? '+' : ''}${metrics.benchmarkChangePct.toFixed(2)}%); buying equities against downtrend is blocked.`,
           ]
         : []),
       ...(rsiBlocksLong
@@ -345,7 +348,7 @@ export class CashEquityBlackboardScoper {
     const shortBlocks = [
       ...(benchmarkBlocksShort
         ? [
-            `Benchmark (${metrics.benchmarkSymbol}) is ${metrics.benchmarkTrend}; shorting equities against uptrend is blocked.`,
+            `Benchmark (${metrics.benchmarkSymbol}) is ${metrics.benchmarkTrend} (${metrics.benchmarkChangePct >= 0 ? '+' : ''}${metrics.benchmarkChangePct.toFixed(2)}%); shorting equities against uptrend is blocked.`,
           ]
         : []),
       ...(rsiBlocksShort
@@ -368,6 +371,7 @@ export class CashEquityBlackboardScoper {
         symbol: String(rawBench.symbol || (input.marketId === 'US_EQUITIES' ? 'SPY' : 'NIFTY')),
         trend15m: String(rawBench.trend15m || 'SIDEWAYS'),
         rsi15m: Number(rawBench.rsi15m ?? 50),
+        ...(rawBench.changePct !== undefined ? { changePct: Number(rawBench.changePct) } : {}),
         relativeStrength: rawBench.relativeStrength !== undefined ? Number(rawBench.relativeStrength) : undefined,
       })
     }

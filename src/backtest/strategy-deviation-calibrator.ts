@@ -1,5 +1,7 @@
+import { getAssetClassProfile, isBearishTrade } from './asset-class-profiles.js'
 import { clampValue, computeMean, computeStdDev, computeTrimmedMean, roundTo } from './math.js'
 import type {
+  BacktestAssetClass,
   CalibrationSampleSufficiency,
   DeviationCalibrationRecommendation,
   StrategyVariantSummary,
@@ -10,39 +12,49 @@ const MIN_PROVISIONAL_SAMPLE = 10
 const MIN_READY_SAMPLE = 20
 
 /**
- * Aggregates per-trade deviation metrics across archived replays and computes bounded,
- * risk-invariant strategy adjustments from observed mean deviations.
+ * Aggregates per-trade deviation metrics across archived replays per asset class
+ * and computes bounded, risk-invariant strategy adjustments from observed mean deviations.
  */
 export class StrategyDeviationCalibrator {
   public calibrate(
     replays: readonly TradeForensicReplay[],
-    summaries: readonly StrategyVariantSummary[]
+    summaries: readonly StrategyVariantSummary[],
+    assetClass?: BacktestAssetClass
   ): DeviationCalibrationRecommendation {
+    const profile = getAssetClassProfile(assetClass ?? 'STOCK_OPTION')
     const sampleSize = replays.length
     const sufficiency = this.classifySampleSufficiency(sampleSize)
+    const liveCount = replays.filter((r) => !r.usedFallbackCandles).length
+    const candleCoveragePct = sampleSize > 0 ? roundTo((liveCount / sampleSize) * 100, 1) : 0
     const meanStats = this.computeMeanDeviations(replays)
     const rates = this.computeOutcomeRates(replays)
 
     const suggestedRatchetArmingPct = this.deriveBoundedRatchetArming(
       meanStats.meanPostExitContinuationPct,
-      rates.prematureShakeoutRatePct
+      rates.prematureShakeoutRatePct,
+      profile
     )
-    const suggestedStagnationMins = this.deriveBoundedStagnationCutoff(meanStats.meanTimingDeviationMins, replays)
+    const suggestedStagnationMins = this.deriveBoundedStagnationCutoff(
+      meanStats.meanTimingDeviationMins,
+      replays,
+      profile
+    )
     const suggestedRsiBounds = this.deriveBoundedRsiRange(replays)
     const requireBenchmarkAlignment = this.shouldRecommendBenchmarkFilter(summaries)
-    const rationale = this.buildRationale(sampleSize, sufficiency, meanStats, rates, summaries)
 
     return {
+      assetClass: assetClass ?? 'ALL',
+      candleCoveragePct,
       sampleSize,
       sufficiency,
       ...meanStats,
       ...rates,
       suggestedRatchetArmingPct,
       suggestedStagnationMins,
-      enableUnderlyingInvalidation: rates.underlyingSlAvgEdgePnl > 0,
+      enableUnderlyingInvalidation: assetClass !== 'EQUITY' && rates.underlyingSlAvgEdgePnl > 0,
       suggestedRsiBounds,
       requireBenchmarkAlignment,
-      rationale,
+      rationale: this.buildRationale(sampleSize, sufficiency, candleCoveragePct, meanStats, rates, summaries),
     }
   }
 
@@ -86,27 +98,36 @@ export class StrategyDeviationCalibrator {
     }
   }
 
-  private deriveBoundedRatchetArming(meanPostExitContinuationPct: number, shakeoutRatePct: number): number {
-    const rawStep = shakeoutRatePct >= 15 || meanPostExitContinuationPct >= 12 ? 0.12 : 0.08
-    return roundTo(clampValue(rawStep, 0.05, 0.15), 2)
+  private deriveBoundedRatchetArming(
+    meanPostExitContinuationPct: number,
+    shakeoutRatePct: number,
+    profile: ReturnType<typeof getAssetClassProfile>
+  ): number {
+    const r = profile.calibrationRatchetRange
+    const rawStep =
+      shakeoutRatePct >= 15 || meanPostExitContinuationPct >= profile.shakeoutContinuationPct * 1.2
+        ? r.wideArm
+        : r.defaultArm
+    return roundTo(clampValue(rawStep, r.min, r.max), 3)
   }
 
   private deriveBoundedStagnationCutoff(
     meanTimingDeviationMins: number,
-    replays: readonly TradeForensicReplay[]
+    replays: readonly TradeForensicReplay[],
+    profile: ReturnType<typeof getAssetClassProfile>
   ): number {
+    const range = profile.calibrationStagnationRange
     const stagnantCount = replays.filter((r) => r.outcomeClass === 'STAGNANT_BLEED').length
-    if (stagnantCount === 0 && meanTimingDeviationMins < 15) return 60
-    const rawCutoff = Math.round(60 - Math.min(30, Math.max(0, meanTimingDeviationMins * 0.6)))
-    return clampValue(rawCutoff, 25, 60)
+    if (stagnantCount === 0 && meanTimingDeviationMins < 15) return range.baseline
+    const rawCutoff = Math.round(range.baseline - Math.min(35, Math.max(0, meanTimingDeviationMins * 0.6)))
+    return clampValue(rawCutoff, range.min, range.max)
   }
 
   private deriveBoundedRsiRange(replays: readonly TradeForensicReplay[]) {
     const rsiChecked = replays.filter((r) => r.trade.rsi15m !== null)
-    const chasedRsiTrades = rsiChecked.filter((r) => {
-      const isPut = r.trade.setup === 'BUY_PE'
-      return isPut ? r.trade.rsi15m! < 35 : r.trade.rsi15m! > 65
-    })
+    const chasedRsiTrades = rsiChecked.filter((r) =>
+      isBearishTrade(r.trade) ? r.trade.rsi15m! < 35 : r.trade.rsi15m! > 65
+    )
     if (chasedRsiTrades.length < 3) return { minPut: 30, maxCall: 70 }
     const chasedMeanPnl = computeMean(chasedRsiTrades.map((r) => r.trade.realizedPnl))
     return chasedMeanPnl < 0 ? { minPut: 35, maxCall: 65 } : { minPut: 30, maxCall: 70 }
@@ -122,16 +143,17 @@ export class StrategyDeviationCalibrator {
   private buildRationale(
     sampleSize: number,
     sufficiency: CalibrationSampleSufficiency,
+    candleCoveragePct: number,
     meanStats: ReturnType<StrategyDeviationCalibrator['computeMeanDeviations']>,
     rates: ReturnType<StrategyDeviationCalibrator['computeOutcomeRates']>,
     summaries: readonly StrategyVariantSummary[]
   ): string[] {
     const bestVariant = [...summaries].sort((a, b) => b.netPnl - a.netPnl)[0]
     return [
-      `Sample size: ${sampleSize} closed trade(s) [${sufficiency}].`,
+      `Sample size: ${sampleSize} closed trade(s) [${sufficiency}] | Live 1m candle coverage: ${candleCoveragePct}%.`,
       `Mean exit capture deviation: ${meanStats.meanExitCaptureDeviationPct}% (trimmed: ${meanStats.trimmedMeanExitCaptureDeviationPct}%, SD: ${meanStats.stdDevExitDeviationPct}%).`,
       `Mean post-exit EOD continuation: +${meanStats.meanPostExitContinuationPct}% | Premature shakeout rate: ${rates.prematureShakeoutRatePct}%.`,
-      `Dead-on-arrival entry rate (<1.5% MFE): ${rates.deadOnArrivalRatePct}% | Mean timing drift past peak: ${meanStats.meanTimingDeviationMins}m.`,
+      `Dead-on-arrival entry rate: ${rates.deadOnArrivalRatePct}% | Mean timing drift past peak: ${meanStats.meanTimingDeviationMins}m.`,
       `Underlying SL avg edge per trade: ₹${rates.underlyingSlAvgEdgePnl} | Mean SL deviation: ${meanStats.meanStopLossDeviationPct}%.`,
       bestVariant
         ? `Top backtest variant: ${bestVariant.name} (Net ₹${bestVariant.netPnl}, WR ${bestVariant.winRatePct}%, PF ${bestVariant.profitFactor}, vs Baseline ${bestVariant.pnlDeltaVsBaseline >= 0 ? '+' : ''}₹${bestVariant.pnlDeltaVsBaseline}).`

@@ -224,7 +224,7 @@ describe('PaperTrader Scenario A (MIS) vs Scenario B (CNC)', () => {
     expect(pos?.quantity).toBe(400) // Correct lot size!
   })
 
-  it('preserves stop loss on high-priced equities (>1000 INR) without index translation mangling', async () => {
+  it('preserves valid stop loss on high-priced equities (>1000 INR) and caps wide MIS stops at 0.6%', async () => {
     const res = await paperTrader.placeOrder({
       symbol: 'PIIND',
       token: 618521,
@@ -234,7 +234,7 @@ describe('PaperTrader Scenario A (MIS) vs Scenario B (CNC)', () => {
       context: {
         assetClass: 'EQUITY',
         product: 'MIS',
-        aiStopLoss: 1745.0, // Valid stock stop loss > 1000
+        aiStopLoss: 1765.0, // Valid tight stock stop loss (>1000 INR, within 0.6% MIS cap)
         aiTarget: 1810.0,
       },
     })
@@ -242,9 +242,41 @@ describe('PaperTrader Scenario A (MIS) vs Scenario B (CNC)', () => {
     expect(res.success).toBe(true)
     const pos = paperTrader.getAllPositions().find((p) => p.symbol === 'PIIND')
     expect(pos).toBeDefined()
-    // Must remain 1745.0, NOT translated to index premium!
-    expect(pos?.aiStopLoss).toBe(1745.0)
+    // Must remain 1765.0, NOT translated to index premium!
+    expect(pos?.aiStopLoss).toBe(1765.0)
     expect(pos?.aiTarget).toBe(1810.0)
+
+    const wideMis = await paperTrader.placeOrder({
+      symbol: 'PIIND_WIDE_MIS',
+      token: 618522,
+      side: 'BUY',
+      quantity: 10,
+      price: 1772.0,
+      context: {
+        assetClass: 'EQUITY',
+        product: 'MIS',
+        aiStopLoss: 1745.0, // Overly wide (-1.52%) -> clamped to -0.6% (1761.37)
+        aiTarget: 1810.0,
+      },
+    })
+    expect(wideMis.success).toBe(true)
+    expect(paperTrader.getAllPositions().find((p) => p.symbol === 'PIIND_WIDE_MIS')?.aiStopLoss).toBe(1761.37)
+
+    const swingCnc = await paperTrader.placeOrder({
+      symbol: 'PIIND_CNC',
+      token: 618523,
+      side: 'BUY',
+      quantity: 10,
+      price: 1772.0,
+      context: {
+        assetClass: 'EQUITY',
+        product: 'CNC',
+        aiStopLoss: 1745.0, // Swing CNC preserves wider structural SL (-1.52% within 3% swing cap)
+        aiTarget: 1830.0,
+      },
+    })
+    expect(swingCnc.success).toBe(true)
+    expect(paperTrader.getAllPositions().find((p) => p.symbol === 'PIIND_CNC')?.aiStopLoss).toBe(1745.0)
   })
 
   it('labels profitable trailing stop exits as Trailing Stop Hit (Locked Profit), not Stop-Loss hit', async () => {
@@ -448,7 +480,7 @@ describe('Stock Option Enhancements: 4 Active Positions, Ratchets & Stagnation',
     expect(ratchet?.targetSl).toBeCloseTo(110.5, 2)
   })
 
-  it('triggers stagnation cutoff for stock options held >60m with <4% gain', async () => {
+  it('triggers stagnation cutoff for stock options held >30m with <4% gain', async () => {
     await paperTrader.placeOrder({
       symbol: 'STAGNANT26NOV100CE',
       token: 777001,
@@ -467,8 +499,13 @@ describe('Stock Option Enhancements: 4 Active Positions, Ratchets & Stagnation',
     const pos = paperTrader.getAllPositions().find((p) => p.symbol === 'STAGNANT26NOV100CE')
     expect(pos).toBeDefined()
 
-    // Simulate 65 minutes passed
-    pos!.timestamp = new Date(Date.now() - 65 * 60 * 1000)
+    // Simulate 20 minutes passed -> NOT stagnant yet (< 30m)
+    pos!.timestamp = new Date(Date.now() - 20 * 60 * 1000)
+    await paperTrader.updatePrice(777001, 101.5)
+    expect(paperTrader.getAllPositions().find((p) => p.symbol === 'STAGNANT26NOV100CE')).toBeDefined()
+
+    // Simulate 35 minutes passed -> stagnant cutoff triggered (> 30m with < 4% gain)
+    pos!.timestamp = new Date(Date.now() - 35 * 60 * 1000)
 
     const notifications: any[] = []
     paperTrader.on('notification', (n) => notifications.push(n))
@@ -607,42 +644,42 @@ describe('Stock Option Enhancements: 4 Active Positions, Ratchets & Stagnation',
     expect(pos.aiStopLoss).toBe(100.14)
   })
 
-  it('enforces 90m Intraday Momentum Timeout on MIS equities but keeps CNC Swing positions alive', async () => {
-    const twoHoursAgo = new Date(Date.now() - 120 * 60 * 1000)
+  it('enforces 45m Intraday Momentum Timeout on MIS equities (<+0.35% gain) while keeping CNC Swing positions alive', async () => {
+    const fiftyMinsAgo = new Date(Date.now() - 50 * 60 * 1000)
 
-    // MIS (Intraday) position held 120m with 0.1% gain (<0.25% threshold)
+    // MIS (Intraday) position held 50m with 0.2% gain (<0.35% threshold)
     const misPos: any = {
       symbol: 'MIS_STAGNANT',
       token: 999003,
       side: 'BUY',
       quantity: 100,
       avgEntryPrice: 100.0,
-      currentPrice: 100.1,
+      currentPrice: 100.2,
       peakPrice: 100.2,
       assetClass: 'EQUITY',
       product: 'MIS',
-      timestamp: twoHoursAgo,
+      timestamp: fiftyMinsAgo,
     }
 
-    // CNC (Swing) position held 120m with 0.1% gain
+    // CNC (Swing) position held 50m with 0.2% gain
     const cncPos: any = {
       symbol: 'CNC_SWING',
       token: 999004,
       side: 'BUY',
       quantity: 100,
       avgEntryPrice: 100.0,
-      currentPrice: 100.1,
+      currentPrice: 100.2,
       peakPrice: 100.2,
       assetClass: 'EQUITY',
       product: 'CNC',
-      timestamp: twoHoursAgo,
+      timestamp: fiftyMinsAgo,
     }
 
     // MIS position should be flagged stagnant
-    expect((paperTrader as any).isIntradayEquityStagnant(misPos, 100.1)).toBe(true)
+    expect((paperTrader as any).isIntradayEquityStagnant(misPos, 100.2)).toBe(true)
 
     // CNC (Swing) position MUST NOT be flagged stagnant (kept alive across days)
-    expect((paperTrader as any).isIntradayEquityStagnant(cncPos, 100.1)).toBe(false)
+    expect((paperTrader as any).isIntradayEquityStagnant(cncPos, 100.2)).toBe(false)
   })
 
   it('squares off MIS positions at 15:30 Market Close but carries CNC Swing positions overnight', async () => {
@@ -918,60 +955,14 @@ describe('Stock Option Enhancements: 4 Active Positions, Ratchets & Stagnation',
     expect(filledPos?.avgEntryPrice).toBe(997.0)
   })
 
-  it('RSI Exhaustion Gate: rejects Bearish entry when 15m RSI < 25 and Bullish entry when 15m RSI > 75 while allowing MAS momentum', async () => {
+  it('RSI Exhaustion Gate: enforces 35/65 on STOCK_OPTION while preserving 25/75 momentum headroom on INDEX_OPTION', async () => {
     const paperTrader = new PaperTrader('test-rsi-user', null as any, mockRepo, null as any)
     await paperTrader.initialize()
 
-    // 1. Bearish entry (BUY_PE) with extreme oversold RSI (22.0 < 25) -> MUST BE REJECTED
-    const bearishExtreme = await paperTrader.placeOrder({
-      symbol: 'HAL26NOV4650PE',
-      token: 888100,
-      side: 'BUY',
-      quantity: 150,
-      price: 50.0,
-      context: {
-        assetClass: 'STOCK_OPTION',
-        aiSetup: 'BUY_PE',
-        rsiLevel: 22.0,
-      },
-    })
-    expect(bearishExtreme.success).toBe(false)
-    expect(bearishExtreme.error).toContain('RSI oversold exhaustion')
-
-    // 2. Bullish entry (BUY_CE) with extreme overbought RSI (78.0 > 75) -> MUST BE REJECTED
-    const bullishExtreme = await paperTrader.placeOrder({
-      symbol: 'TRENT26NOV3300CE',
-      token: 888101,
-      side: 'BUY',
-      quantity: 100,
-      price: 45.0,
-      context: {
-        assetClass: 'STOCK_OPTION',
-        aiSetup: 'BUY_CE',
-        rsiLevel: 78.0,
-      },
-    })
-    expect(bullishExtreme.success).toBe(false)
-    expect(bullishExtreme.error).toContain('RSI overbought exhaustion')
-
-    // 3. MAS-approved momentum (26.6 / 33.4 bearish, 68.4 bullish) -> MUST SUCCEED
-    const hclMomentum = await paperTrader.placeOrder({
-      symbol: 'HCLTECH26DEC1380PE',
-      token: 888102,
-      side: 'BUY',
-      quantity: 400,
-      price: 42.0,
-      context: {
-        assetClass: 'STOCK_OPTION',
-        aiSetup: 'BUY_PE',
-        rsiLevel: 26.6,
-      },
-    })
-    expect(hclMomentum.success).toBe(true)
-
-    const sbinMomentum = await paperTrader.placeOrder({
+    // 1. STOCK_OPTION Bearish entry (BUY_PE) with RSI 33.4 (< 35) -> REJECTED
+    const bearishChased = await paperTrader.placeOrder({
       symbol: 'SBIN26DEC1100PE',
-      token: 888103,
+      token: 888100,
       side: 'BUY',
       quantity: 750,
       price: 17.5,
@@ -981,11 +972,13 @@ describe('Stock Option Enhancements: 4 Active Positions, Ratchets & Stagnation',
         rsiLevel: 33.4,
       },
     })
-    expect(sbinMomentum.success).toBe(true)
+    expect(bearishChased.success).toBe(false)
+    expect(bearishChased.error).toContain('RSI oversold exhaustion (< 35)')
 
-    const astralMomentum = await paperTrader.placeOrder({
+    // 2. STOCK_OPTION Bullish entry (BUY_CE) with RSI 68.4 (> 65) -> REJECTED
+    const bullishChased = await paperTrader.placeOrder({
       symbol: 'ASTRAL26DEC1260CE',
-      token: 888104,
+      token: 888101,
       side: 'BUY',
       quantity: 425,
       price: 41.9,
@@ -995,7 +988,81 @@ describe('Stock Option Enhancements: 4 Active Positions, Ratchets & Stagnation',
         rsiLevel: 68.4,
       },
     })
-    expect(astralMomentum.success).toBe(true)
+    expect(bullishChased.success).toBe(false)
+    expect(bullishChased.error).toContain('RSI overbought exhaustion (> 65)')
+
+    // 3. STOCK_OPTION healthy entries inside 35-65 -> SUCCEED
+    const stockPutOk = await paperTrader.placeOrder({
+      symbol: 'HCLTECH26DEC1380PE',
+      token: 888102,
+      side: 'BUY',
+      quantity: 400,
+      price: 42.0,
+      context: {
+        assetClass: 'STOCK_OPTION',
+        aiSetup: 'BUY_PE',
+        rsiLevel: 38.0,
+      },
+    })
+    expect(stockPutOk.success).toBe(true)
+
+    const stockCallOk = await paperTrader.placeOrder({
+      symbol: 'INFY26DEC1850CE',
+      token: 888103,
+      side: 'BUY',
+      quantity: 400,
+      price: 36.0,
+      context: {
+        assetClass: 'STOCK_OPTION',
+        aiSetup: 'BUY_CE',
+        rsiLevel: 62.0,
+      },
+    })
+    expect(stockCallOk.success).toBe(true)
+
+    // 4. INDEX_OPTION preserves 25/75 momentum headroom (RSI 28 PE & RSI 72 CE allowed; RSI 78 CE rejected)
+    const niftyPutOk = await paperTrader.placeOrder({
+      symbol: 'NIFTY26DEC25800PE',
+      token: 888104,
+      side: 'BUY',
+      quantity: 65,
+      price: 120.0,
+      context: {
+        assetClass: 'INDEX_OPTION',
+        aiSetup: 'BUY_PE',
+        rsiLevel: 28.0,
+      },
+    })
+    expect(niftyPutOk.success).toBe(true)
+
+    const niftyCallOk = await paperTrader.placeOrder({
+      symbol: 'NIFTY26DEC26200CE',
+      token: 888105,
+      side: 'BUY',
+      quantity: 65,
+      price: 130.0,
+      context: {
+        assetClass: 'INDEX_OPTION',
+        aiSetup: 'BUY_CE',
+        rsiLevel: 72.0,
+      },
+    })
+    expect(niftyCallOk.success).toBe(true)
+
+    const niftyOverbought = await paperTrader.placeOrder({
+      symbol: 'NIFTY26DEC26500CE',
+      token: 888106,
+      side: 'BUY',
+      quantity: 65,
+      price: 110.0,
+      context: {
+        assetClass: 'INDEX_OPTION',
+        aiSetup: 'BUY_CE',
+        rsiLevel: 78.0,
+      },
+    })
+    expect(niftyOverbought.success).toBe(false)
+    expect(niftyOverbought.error).toContain('RSI overbought exhaustion (> 75)')
   })
 
   it('Burst Velocity Governor: limits new entries to max 5 in any 30-minute rolling window', async () => {

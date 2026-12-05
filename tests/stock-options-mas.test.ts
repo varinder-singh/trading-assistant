@@ -263,15 +263,17 @@ describe('Phase 3: Isolated Stock F&O Options MAS & Pre-Routing', () => {
     expect(bearBenchBlocksCall.callGate.permitted).toBe(false)
     expect(bearBenchBlocksCall.putGate).toEqual({ permitted: true, reason: null })
 
-    const exhaustedCall = scoper.computePreFlightGates(
-      createSampleStockOptionInput({ tf15m: { price: 2900, rsi: 76 } })
-    )
-    expect(exhaustedCall.allowedActions).not.toContain('BUY_CE')
-
-    const healthyBreakout = scoper.computePreFlightGates(
+    const overboughtCall = scoper.computePreFlightGates(
       createSampleStockOptionInput({ tf15m: { price: 2900, rsi: 68 } })
     )
-    expect(healthyBreakout.allowedActions).toContain('BUY_CE')
+    expect(overboughtCall.allowedActions).not.toContain('BUY_CE')
+
+    const oversoldPut = scoper.computePreFlightGates(createSampleStockOptionInput({ tf15m: { price: 2900, rsi: 32 } }))
+    expect(oversoldPut.allowedActions).not.toContain('BUY_PE')
+
+    const healthySetup = scoper.computePreFlightGates(createSampleStockOptionInput({ tf15m: { price: 2900, rsi: 58 } }))
+    expect(healthySetup.allowedActions).toContain('BUY_CE')
+    expect(healthySetup.allowedActions).toContain('BUY_PE')
   })
 
   it('StockOptionsMathValidator and sanitizeStockOptionsDecision enforce action exclusivity, spread <= 12%, 1-lot risk cap, and R:R math', () => {

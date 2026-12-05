@@ -212,13 +212,27 @@ export class CashEquityAnalysisService {
       benchCandles.candles5m && benchCandles.candles5m.length > 0 ? benchCandles.candles5m : benchCandles.candles15m
     const benchMtf = analyzeMultiTimeframe(bench1h, bench30m, benchCandles.candles15m, bench5m)
     const relativeStrength = this.calculateRelativeStrength(input.stockCandles.candles15m, benchCandles.candles15m)
+    const changePct = this.calculateSessionChangePct(benchCandles.candles15m)
 
     return {
       symbol: input.benchmarkSymbol ?? (input.marketId === 'US_EQUITIES' ? 'SPY' : 'NIFTY'),
       trend15m: benchMtf.tf15m.trend || 'SIDEWAYS',
       rsi15m: benchMtf.tf15m.rsi || 50,
+      changePct,
       relativeStrength,
     }
+  }
+
+  private calculateSessionChangePct(candles: Candle[]): number {
+    if (candles.length === 0) return 0
+    const toMs = (t: number) => (t > 1e11 ? t : t * 1000)
+    const toDateKey = (t: number) =>
+      new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date(toMs(t)))
+    const latest = candles[candles.length - 1]!
+    const latestDate = toDateKey(latest.time)
+    const sessionOpen = candles.find((c) => toDateKey(c.time) === latestDate)?.open ?? candles[0]!.open
+    if (sessionOpen <= 0) return 0
+    return parseFloat((((latest.close - sessionOpen) / sessionOpen) * 100).toFixed(2))
   }
 
   private calculateRelativeStrength(stock15m: Candle[], benchmark15m: Candle[]): number {

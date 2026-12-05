@@ -1,4 +1,6 @@
 export type ForensicInstrumentRole = 'OPTION' | 'UNDERLYING' | 'BENCHMARK' | 'FUTURES'
+export type BacktestAssetClass = 'INDEX_OPTION' | 'STOCK_OPTION' | 'EQUITY'
+export const BACKTEST_ASSET_CLASSES: readonly BacktestAssetClass[] = ['INDEX_OPTION', 'STOCK_OPTION', 'EQUITY']
 
 export interface ForensicCandle {
   readonly tradingDate: string
@@ -22,7 +24,7 @@ export interface ArchivedTradeRecord {
   readonly symbol: string
   readonly underlyingSymbol: string
   readonly instrumentToken: number
-  readonly assetClass: 'INDEX_OPTION' | 'EQUITY' | 'STOCK_OPTION'
+  readonly assetClass: BacktestAssetClass
   readonly side: 'BUY' | 'SELL'
   readonly setup: 'BUY_CE' | 'BUY_PE' | 'BUY_EQUITY' | 'SELL_EQUITY' | string
   readonly quantity: number
@@ -77,6 +79,7 @@ export interface TradeDeviationMetrics {
 
 export interface TradeForensicReplay {
   readonly trade: ArchivedTradeRecord
+  readonly usedFallbackCandles: boolean
   readonly outcomeClass: ForensicTradeOutcomeClass
   readonly holdDurationMins: number
   readonly timeToPeakMins: number
@@ -116,6 +119,7 @@ export interface StrategyTradeSimulation {
   readonly tradeId: string
   readonly symbol: string
   readonly taken: boolean
+  readonly usedFallbackCandles: boolean
   readonly skipReason: string | null
   readonly simulatedExitPrice: number
   readonly simulatedExitReason: string
@@ -147,6 +151,8 @@ export interface StrategyVariantSummary {
 export type CalibrationSampleSufficiency = 'INSUFFICIENT_SAMPLE' | 'PROVISIONAL' | 'STATISTICALLY_READY'
 
 export interface DeviationCalibrationRecommendation {
+  readonly assetClass?: BacktestAssetClass | 'ALL'
+  readonly candleCoveragePct?: number
   readonly sampleSize: number
   readonly sufficiency: CalibrationSampleSufficiency
   readonly meanExitCaptureDeviationPct: number
@@ -167,6 +173,20 @@ export interface DeviationCalibrationRecommendation {
   readonly rationale: readonly string[]
 }
 
+export interface AssetClassBacktestReport {
+  readonly assetClass: BacktestAssetClass
+  readonly label: string
+  readonly tradeCount: number
+  readonly liveCandleReplayCount: number
+  readonly expiredFallbackCount: number
+  readonly winCount: number
+  readonly lossCount: number
+  readonly realizedPnl: number
+  readonly replays: readonly TradeForensicReplay[]
+  readonly backtestSummaries: readonly StrategyVariantSummary[]
+  readonly calibration: DeviationCalibrationRecommendation
+}
+
 export interface DailyForensicReportPayload {
   readonly tradingDate: string
   readonly harvestedCandleCount: number
@@ -177,6 +197,7 @@ export interface DailyForensicReportPayload {
   readonly replays: readonly TradeForensicReplay[]
   readonly backtestSummaries: readonly StrategyVariantSummary[]
   readonly calibration: DeviationCalibrationRecommendation
+  readonly byAssetClass: readonly AssetClassBacktestReport[]
 }
 
 export interface ActiveZerodhaCredentials {

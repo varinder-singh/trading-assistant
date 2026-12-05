@@ -8,6 +8,7 @@ import {
   parseIstTimestampMs,
 } from '../src/backtest/math.js'
 import { TradeForensicReplayEngine } from '../src/backtest/forensic-replay-engine.js'
+import { ForensicPipelineService } from '../src/backtest/forensic-cli-service.js'
 import { DEFAULT_STRATEGY_VARIANTS, StrategyBacktestRunner } from '../src/backtest/strategy-backtest-runner.js'
 import { StrategyDeviationCalibrator } from '../src/backtest/strategy-deviation-calibrator.js'
 import { ZerodhaCandleHarvester } from '../src/backtest/zerodha-candle-harvester.js'
@@ -401,5 +402,137 @@ describe('ZerodhaCandleHarvester', () => {
     expect(saveCandles).toHaveBeenCalledTimes(1)
     expect(saved).toHaveLength(4)
     expect(saved.map((c) => c.instrumentRole).sort()).toEqual(['BENCHMARK', 'FUTURES', 'OPTION', 'UNDERLYING'])
+  })
+})
+
+describe('Short Cash Equity & 3-Asset-Class Segregation', () => {
+  it('simulates SELL_EQUITY downward profit ratchet accurately without applying option -20% SL', () => {
+    const shortEqTrade = makeArchivedTrade({
+      id: 'eq-short-1',
+      symbol: 'TATACONSUM',
+      underlyingSymbol: 'TATACONSUM',
+      instrumentToken: 77701,
+      assetClass: 'EQUITY',
+      side: 'SELL',
+      setup: 'SELL_EQUITY',
+      quantity: 100,
+      entryPrice: 1000,
+      exitPrice: 1008,
+      realizedPnl: -800,
+      realizedPnlPct: -0.8,
+      closedAtMs: parseIstTimestampMs(DATE, '10:06:00'),
+      exitReason: 'Stop Loss Hit',
+      recordedPeakPrice: 998,
+      aiOptionStopLoss: 1008,
+      underlyingStopLoss: 1008,
+    })
+
+    const eqCandles: ForensicCandle[] = [
+      makeCandle({
+        symbol: 'TATACONSUM',
+        token: 77701,
+        role: 'UNDERLYING',
+        clock: '10:01:00',
+        open: 1000,
+        high: 1001,
+        low: 985,
+        close: 986,
+      }),
+      makeCandle({
+        symbol: 'TATACONSUM',
+        token: 77701,
+        role: 'UNDERLYING',
+        clock: '10:02:00',
+        open: 986,
+        high: 996,
+        low: 986,
+        close: 995,
+      }),
+    ]
+
+    const replay = new TradeForensicReplayEngine().replayBatch([shortEqTrade], eqCandles)[0]!
+    expect(replay.usedFallbackCandles).toBe(false)
+    expect(replay.inTradeMfePct).toBe(1.5)
+
+    const runner = new StrategyBacktestRunner()
+    const summaries = runner.evaluateByAssetClass([shortEqTrade], eqCandles)
+    const eqBaseline = summaries.EQUITY.find((s) => s.variantId === 'BASELINE_LIVE')!
+    expect(eqBaseline.netPnl).toBe(825) // -1.5% drop arms +1.2% equity short tier -> locks 55% of 15 = 991.75 => +₹825
+    expect(eqBaseline.winCount).toBe(1)
+  })
+
+  it('produces independent byAssetClass scorecards and class-scaled calibrations for INDEX_OPTION, STOCK_OPTION, and EQUITY', async () => {
+    const idxTrade = makeArchivedTrade({
+      id: 'idx-1',
+      symbol: 'NIFTY26DEC26000CE',
+      underlyingSymbol: 'NIFTY',
+      instrumentToken: 80001,
+      assetClass: 'INDEX_OPTION',
+      realizedPnl: 1200,
+      realizedPnlPct: 12,
+    })
+    const stkTrade = makeArchivedTrade({
+      id: 'stk-1',
+      symbol: 'ICICIBANK26DEC1650CE',
+      underlyingSymbol: 'ICICIBANK',
+      instrumentToken: 80002,
+      assetClass: 'STOCK_OPTION',
+      realizedPnl: -500,
+      realizedPnlPct: -10,
+    })
+    const eqTrade = makeArchivedTrade({
+      id: 'eq-1',
+      symbol: 'RELIANCE',
+      underlyingSymbol: 'RELIANCE',
+      instrumentToken: 80003,
+      assetClass: 'EQUITY',
+      setup: 'BUY_EQUITY',
+      realizedPnl: 400,
+      realizedPnlPct: 0.8,
+    })
+
+    const candles: ForensicCandle[] = [
+      makeCandle({
+        symbol: 'NIFTY26DEC26000CE',
+        token: 80001,
+        role: 'OPTION',
+        clock: '10:01:00',
+        open: 100,
+        high: 112,
+        low: 99,
+        close: 111,
+      }),
+      makeCandle({
+        symbol: 'RELIANCE',
+        token: 80003,
+        role: 'UNDERLYING',
+        clock: '10:01:00',
+        open: 100,
+        high: 101,
+        low: 99.8,
+        close: 100.8,
+      }),
+    ]
+
+    const mockRepo = {
+      getTradesWithAnalyticsForDate: vi.fn().mockResolvedValue([idxTrade, stkTrade, eqTrade]),
+      getCandlesForDate: vi.fn().mockResolvedValue(candles),
+      getActiveZerodhaCredentials: vi.fn().mockResolvedValue(null),
+      saveDailyReport: vi.fn().mockResolvedValue(undefined),
+    }
+
+    const report = await new ForensicPipelineService(mockRepo as never).replayArchivedDate(DATE)
+    expect(report.byAssetClass).toHaveLength(3)
+
+    const idxCls = report.byAssetClass.find((c) => c.assetClass === 'INDEX_OPTION')!
+    const stkCls = report.byAssetClass.find((c) => c.assetClass === 'STOCK_OPTION')!
+    const eqCls = report.byAssetClass.find((c) => c.assetClass === 'EQUITY')!
+
+    expect(idxCls.liveCandleReplayCount).toBe(1)
+    expect(idxCls.expiredFallbackCount).toBe(0)
+    expect(stkCls.liveCandleReplayCount).toBe(0)
+    expect(stkCls.expiredFallbackCount).toBe(1)
+    expect(eqCls.calibration.suggestedRatchetArmingPct).toBe(0.005)
+    expect(eqCls.calibration.suggestedStagnationMins).toBe(90)
   })
 })

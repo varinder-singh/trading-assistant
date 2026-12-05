@@ -838,27 +838,26 @@ export class PaperTrader extends EventEmitter {
       }
     }
 
-    // RSI Exhaustion Guard (aligned with MAS pre-flight bounds: < 25 bearish / > 75 bullish):
-    // Reject bearish entries (BUY_PE or SELL_EQUITY) if 15m RSI < 25 (exhausted downside, high mean-reversion bounce risk)
-    // Reject bullish entries (BUY_CE or BUY_EQUITY) if 15m RSI > 75 (exhausted upside, high pullback risk)
+    // Class-specific RSI Exhaustion Guard (STOCK_OPTION: 35/65; INDEX_OPTION & EQUITY: 25/75):
     const rsi = params.context?.rsiLevel
     const setup = params.context?.aiSetup || ''
     const isBearishSetup =
       params.context?.isShortEntry || setup === 'BUY_PE' || setup === 'SELL_EQUITY' || setup.includes('PE')
     const isBullishSetup = !isBearishSetup && (setup === 'BUY_CE' || setup === 'BUY_EQUITY' || setup.includes('CE'))
+    const { minBearish, maxBullish } = this.resolveRsiBounds(params.context?.assetClass)
 
     if (rsi !== undefined && rsi !== null && rsi > 0) {
-      if (isBearishSetup && rsi < 25) {
+      if (isBearishSetup && rsi < minBearish) {
         logger.info(
-          `❌ [PAPER TRADE] Entry REJECTED for ${params.symbol}: 15m RSI (${rsi.toFixed(1)}) is oversold (< 25). Exhaustion breakdown risk.`
+          `❌ [PAPER TRADE] Entry REJECTED for ${params.symbol}: 15m RSI (${rsi.toFixed(1)}) is oversold (< ${minBearish}). Exhaustion breakdown risk.`
         )
-        return { valid: false, error: `RSI oversold exhaustion (< 25): ${rsi.toFixed(1)}` }
+        return { valid: false, error: `RSI oversold exhaustion (< ${minBearish}): ${rsi.toFixed(1)}` }
       }
-      if (isBullishSetup && rsi > 75) {
+      if (isBullishSetup && rsi > maxBullish) {
         logger.info(
-          `❌ [PAPER TRADE] Entry REJECTED for ${params.symbol}: 15m RSI (${rsi.toFixed(1)}) is overbought (> 75). Exhaustion breakout risk.`
+          `❌ [PAPER TRADE] Entry REJECTED for ${params.symbol}: 15m RSI (${rsi.toFixed(1)}) is overbought (> ${maxBullish}). Exhaustion breakout risk.`
         )
-        return { valid: false, error: `RSI overbought exhaustion (> 75): ${rsi.toFixed(1)}` }
+        return { valid: false, error: `RSI overbought exhaustion (> ${maxBullish}): ${rsi.toFixed(1)}` }
       }
     }
 
@@ -877,6 +876,11 @@ export class PaperTrader extends EventEmitter {
     }
 
     return { valid: true }
+  }
+
+  private resolveRsiBounds(assetClass?: PaperPosition['assetClass']): { minBearish: number; maxBullish: number } {
+    if (assetClass === 'STOCK_OPTION') return { minBearish: 35, maxBullish: 65 }
+    return { minBearish: 25, maxBullish: 75 }
   }
 
   /**
@@ -1602,17 +1606,7 @@ export class PaperTrader extends EventEmitter {
    */
   private applyEntryRiskGuards(pos: PaperPosition, context?: TradeContext): void {
     if (pos.assetClass === 'EQUITY') {
-      if (pos.side === 'SELL') {
-        const maxShortSl = pos.avgEntryPrice * 1.03
-        if (pos.aiStopLoss === undefined || pos.aiStopLoss > maxShortSl || pos.aiStopLoss <= pos.avgEntryPrice) {
-          pos.aiStopLoss = Number((pos.avgEntryPrice * 1.015).toFixed(2))
-        }
-        return
-      }
-      const minEquitySl = pos.avgEntryPrice * 0.97
-      if (pos.aiStopLoss === undefined || pos.aiStopLoss < minEquitySl) {
-        pos.aiStopLoss = Number((pos.avgEntryPrice * 0.985).toFixed(2))
-      }
+      this.applyEquityEntryStopGuard(pos)
       return
     }
 
@@ -1624,6 +1618,25 @@ export class PaperTrader extends EventEmitter {
       context?.currentIndexPrice
     )
     if (indexInvalidation !== undefined) pos.indexInvalidation = indexInvalidation
+  }
+
+  private applyEquityEntryStopGuard(pos: PaperPosition): void {
+    const isIntraday = pos.product !== 'CNC'
+    const maxSlPct = isIntraday ? Number(process.env.INTRADAY_EQUITY_MAX_SL_PCT || 0.006) : 0.03
+    const fallbackPct = isIntraday ? maxSlPct : 0.015
+
+    if (pos.side === 'SELL') {
+      const ceiling = Number((pos.avgEntryPrice * (1 + maxSlPct)).toFixed(2))
+      if (pos.aiStopLoss === undefined || pos.aiStopLoss > ceiling || pos.aiStopLoss <= pos.avgEntryPrice) {
+        pos.aiStopLoss = Number((pos.avgEntryPrice * (1 + fallbackPct)).toFixed(2))
+      }
+      return
+    }
+
+    const floor = Number((pos.avgEntryPrice * (1 - maxSlPct)).toFixed(2))
+    if (pos.aiStopLoss === undefined || pos.aiStopLoss < floor || pos.aiStopLoss >= pos.avgEntryPrice) {
+      pos.aiStopLoss = Number((pos.avgEntryPrice * (1 - fallbackPct)).toFixed(2))
+    }
   }
 
   private enforcePremiumStopFloor(pos: PaperPosition): void {
@@ -1701,7 +1714,7 @@ export class PaperTrader extends EventEmitter {
   private isOptionStagnant(pos: PaperPosition, price: number): boolean {
     if (pos.assetClass !== 'STOCK_OPTION') return false
     const holdMs = Date.now() - pos.timestamp.getTime()
-    const maxHoldMs = Number(process.env.OPTION_STAGNATION_HOLD_MINS || 60) * 60 * 1000
+    const maxHoldMs = Number(process.env.OPTION_STAGNATION_HOLD_MINS || 30) * 60 * 1000
     if (holdMs < maxHoldMs) return false
     const gainPct = (price - pos.avgEntryPrice) / pos.avgEntryPrice
     return gainPct < 0.04
@@ -1712,12 +1725,12 @@ export class PaperTrader extends EventEmitter {
     if (pos.product === 'CNC') return false
 
     const holdMs = Date.now() - pos.timestamp.getTime()
-    const maxHoldMs = Number(process.env.INTRADAY_EQUITY_STAGNATION_MINS || 90) * 60 * 1000
+    const maxHoldMs = Number(process.env.INTRADAY_EQUITY_STAGNATION_MINS || 45) * 60 * 1000
     if (holdMs < maxHoldMs) return false
 
     const directionMultiplier = pos.side === 'SELL' ? -1 : 1
     const gainPct = ((price - pos.avgEntryPrice) / pos.avgEntryPrice) * directionMultiplier
-    return gainPct < 0.0025
+    return gainPct < 0.0035
   }
 
   private async exitOnOptionStagnation(pos: PaperPosition, price: number): Promise<void> {

@@ -6,10 +6,14 @@ import { roundTo, resolveIstDayUtcBounds } from '../../backtest/math.js'
 import type {
   ActiveZerodhaCredentials,
   ArchivedTradeRecord,
+  BacktestAssetClass,
   DailyForensicReportPayload,
   ForensicCandle,
   ForensicInstrumentRole,
 } from '../../backtest/types.js'
+
+const INDEX_PREFIX_PATTERN = /^(NIFTY|BANKNIFTY|FINNIFTY|MIDCPNIFTY|SENSEX)/
+const OPTION_SUFFIX_PATTERN = /(CE|PE)$/
 
 const CANDLE_UPSERT_CHUNK_SIZE = 250
 
@@ -275,6 +279,8 @@ export class ForensicRepository {
     const exitPrice = Number(trade.exitPrice)
     const realizedPnl = Number(trade.pnl ?? 0)
     const snapshotInfo = snapshotMap.get(`${underlyingSymbol}:${tradingDate}`)
+    const assetClass = this.resolveAssetClass(trade.assetClass, trade.symbol)
+    const setup = this.resolveSetup(assetClass, trade.side, entryMeta?.setup, trade.symbol)
 
     return {
       id: trade.id,
@@ -283,9 +289,9 @@ export class ForensicRepository {
       symbol: trade.symbol,
       underlyingSymbol,
       instrumentToken: Number(trade.instrumentToken ?? 0),
-      assetClass: (trade.assetClass as ArchivedTradeRecord['assetClass']) || 'STOCK_OPTION',
+      assetClass,
       side: trade.side,
-      setup: String(entryMeta?.setup || (trade.symbol.endsWith('PE') ? 'BUY_PE' : 'BUY_CE')),
+      setup,
       quantity: Number(trade.quantity),
       strikePrice: trade.strikePrice !== null ? Number(trade.strikePrice) : null,
       entryPrice,
@@ -307,6 +313,30 @@ export class ForensicRepository {
       underlyingStopLoss: snapshotInfo?.underlyingStopLoss ?? null,
       underlyingTargets: snapshotInfo?.underlyingTargets ?? [],
     }
+  }
+
+  private resolveAssetClass(rawClass: string | null | undefined, symbol: string): BacktestAssetClass {
+    if (rawClass === 'INDEX_OPTION' || rawClass === 'STOCK_OPTION' || rawClass === 'EQUITY') {
+      return rawClass
+    }
+    const upper = symbol.toUpperCase()
+    if (!OPTION_SUFFIX_PATTERN.test(upper)) return 'EQUITY'
+    return INDEX_PREFIX_PATTERN.test(upper) ? 'INDEX_OPTION' : 'STOCK_OPTION'
+  }
+
+  private resolveSetup(
+    assetClass: BacktestAssetClass,
+    side: 'BUY' | 'SELL',
+    rawSetup: unknown,
+    symbol: string
+  ): string {
+    const raw = rawSetup ? String(rawSetup) : ''
+    if (assetClass === 'EQUITY') {
+      const isShort = side === 'SELL' || raw === 'SELL_EQUITY' || raw === 'BUY_PE'
+      return isShort ? 'SELL_EQUITY' : 'BUY_EQUITY'
+    }
+    if (raw === 'BUY_CE' || raw === 'BUY_PE') return raw
+    return symbol.endsWith('PE') ? 'BUY_PE' : 'BUY_CE'
   }
 
   private parseJsonRecord(raw: unknown): Record<string, unknown> {

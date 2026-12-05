@@ -1,4 +1,5 @@
-import { computePctChange, parseIstTimestampMs, roundTo } from './math.js'
+import { getAssetClassProfile, isBearishTrade, isShortSideTrade } from './asset-class-profiles.js'
+import { parseIstTimestampMs, roundTo } from './math.js'
 import type {
   ArchivedTradeRecord,
   ForensicCandle,
@@ -17,6 +18,23 @@ const WINDOW_DEFS: ReadonlyArray<{
   { label: '60m', minutes: 60 },
   { label: 'EOD', minutes: null },
 ]
+
+interface ExcursionMetrics {
+  readonly holdDurationMins: number
+  readonly timeToPeakMins: number
+  readonly inTradeMfePct: number
+  readonly inTradeMaePct: number
+  readonly sessionPostEntryMfePct: number
+  readonly sessionPostEntryMaePct: number
+}
+
+function computeDirectionalPct(shortSide: boolean, price: number, referencePrice: number): number {
+  if (referencePrice <= 0) return 0
+  const rawPct = shortSide
+    ? ((referencePrice - price) / referencePrice) * 100
+    : ((price - referencePrice) / referencePrice) * 100
+  return roundTo(rawPct, 2)
+}
 
 /**
  * Replays closed trades against 1-minute option and underlying candles to measure
@@ -55,38 +73,25 @@ export class TradeForensicReplayEngine {
     const underlyingSlSim = this.simulateUnderlyingStopExit(trade, optionCandles, underlyingCandles)
     const metrics = this.computeExcursionMetrics(trade, inTradeCandles, postEntryCandles)
 
-    return this.assembleReplayOutput(trade, metrics, postExitWindows, underlyingSlSim)
+    return this.assembleReplayOutput(trade, optionCandles.length === 0, metrics, postExitWindows, underlyingSlSim)
   }
 
   private assembleReplayOutput(
     trade: ArchivedTradeRecord,
-    metrics: {
-      holdDurationMins: number
-      timeToPeakMins: number
-      inTradeMfePct: number
-      inTradeMaePct: number
-      sessionPostEntryMfePct: number
-      sessionPostEntryMaePct: number
-    },
+    usedFallbackCandles: boolean,
+    metrics: ExcursionMetrics,
     postExitWindows: readonly PostExitWindowMetrics[],
     underlyingSlSim: { crossedAtMs: number | null; simulatedPnl: number; simulatedPnlPct: number }
   ): TradeForensicReplay {
     const eodWindow = postExitWindows.find((w) => w.windowLabel === 'EOD')
     const postExitContinuationPct = eodWindow?.continuationFromExitPct ?? 0
-    const outcomeClass = this.classifyOutcome(trade, metrics.inTradeMfePct, postExitContinuationPct)
     const targetPct = this.computePredictedTargetPct(trade)
     const didExceedPredictedTarget = targetPct !== null && metrics.sessionPostEntryMfePct >= targetPct
-    const deviations = this.computeDeviations(
-      trade,
-      metrics,
-      postExitContinuationPct,
-      targetPct,
-      underlyingSlSim.simulatedPnlPct
-    )
 
     return {
       trade,
-      outcomeClass,
+      usedFallbackCandles,
+      outcomeClass: this.classifyOutcome(trade, metrics.inTradeMfePct, postExitContinuationPct),
       holdDurationMins: metrics.holdDurationMins,
       timeToPeakMins: metrics.timeToPeakMins,
       inTradeMfePct: metrics.inTradeMfePct,
@@ -98,7 +103,13 @@ export class TradeForensicReplayEngine {
       simulatedUnderlyingSlPnl: underlyingSlSim.simulatedPnl,
       simulatedUnderlyingSlPnlPct: underlyingSlSim.simulatedPnlPct,
       postExitWindows,
-      deviations,
+      deviations: this.computeDeviations(
+        trade,
+        metrics,
+        postExitContinuationPct,
+        targetPct,
+        underlyingSlSim.simulatedPnlPct
+      ),
     }
   }
 
@@ -106,22 +117,52 @@ export class TradeForensicReplayEngine {
     trade: ArchivedTradeRecord,
     inTradeCandles: readonly ForensicCandle[],
     postEntryCandles: readonly ForensicCandle[]
-  ) {
-    const holdDurationMins = roundTo(Math.max(0, (trade.closedAtMs - trade.openedAtMs) / 60_000), 1)
-    const inTradePeak = this.resolvePeakHigh(inTradeCandles, trade.recordedPeakPrice ?? trade.entryPrice)
-    const inTradeTrough = this.resolveTroughLow(inTradeCandles, Math.min(trade.entryPrice, trade.exitPrice))
-    const sessionPeakCandle = this.findHighestCandle(postEntryCandles)
-    const sessionPeak = sessionPeakCandle ? Math.max(sessionPeakCandle.high, inTradePeak) : inTradePeak
-    const sessionTrough = this.resolveTroughLow(postEntryCandles, inTradeTrough)
-    const peakTimeMs = sessionPeakCandle?.candleTimeMs ?? trade.closedAtMs
+  ): ExcursionMetrics {
+    const shortSide = isShortSideTrade(trade)
+    const extremes = this.extractDirectionalExtremes(trade, shortSide, inTradeCandles, postEntryCandles)
 
     return {
-      holdDurationMins,
-      timeToPeakMins: roundTo(Math.max(0, (peakTimeMs - trade.openedAtMs) / 60_000), 1),
-      inTradeMfePct: computePctChange(inTradePeak, trade.entryPrice),
-      inTradeMaePct: computePctChange(inTradeTrough, trade.entryPrice),
-      sessionPostEntryMfePct: computePctChange(sessionPeak, trade.entryPrice),
-      sessionPostEntryMaePct: computePctChange(sessionTrough, trade.entryPrice),
+      holdDurationMins: roundTo(Math.max(0, (trade.closedAtMs - trade.openedAtMs) / 60_000), 1),
+      timeToPeakMins: roundTo(Math.max(0, (extremes.peakTimeMs - trade.openedAtMs) / 60_000), 1),
+      inTradeMfePct: computeDirectionalPct(shortSide, extremes.inTradeFav, trade.entryPrice),
+      inTradeMaePct: computeDirectionalPct(shortSide, extremes.inTradeAdv, trade.entryPrice),
+      sessionPostEntryMfePct: computeDirectionalPct(shortSide, extremes.sessionFav, trade.entryPrice),
+      sessionPostEntryMaePct: computeDirectionalPct(shortSide, extremes.sessionAdv, trade.entryPrice),
+    }
+  }
+
+  private extractDirectionalExtremes(
+    trade: ArchivedTradeRecord,
+    shortSide: boolean,
+    inTradeCandles: readonly ForensicCandle[],
+    postEntryCandles: readonly ForensicCandle[]
+  ) {
+    const favFallback = trade.recordedPeakPrice ?? trade.entryPrice
+    const advFallback = shortSide
+      ? Math.max(trade.entryPrice, trade.exitPrice)
+      : Math.min(trade.entryPrice, trade.exitPrice)
+    const inTradeFav = shortSide
+      ? this.resolveTroughLow(inTradeCandles, favFallback)
+      : this.resolvePeakHigh(inTradeCandles, favFallback)
+    const inTradeAdv = shortSide
+      ? this.resolvePeakHigh(inTradeCandles, advFallback)
+      : this.resolveTroughLow(inTradeCandles, advFallback)
+    const peakCandle = this.findFavorableCandle(postEntryCandles, shortSide)
+    const sessionFav = peakCandle
+      ? shortSide
+        ? Math.min(peakCandle.low, inTradeFav)
+        : Math.max(peakCandle.high, inTradeFav)
+      : inTradeFav
+    const sessionAdv = shortSide
+      ? this.resolvePeakHigh(postEntryCandles, inTradeAdv)
+      : this.resolveTroughLow(postEntryCandles, inTradeAdv)
+
+    return {
+      inTradeFav,
+      inTradeAdv,
+      sessionFav,
+      sessionAdv,
+      peakTimeMs: peakCandle?.candleTimeMs ?? trade.closedAtMs,
     }
   }
 
@@ -147,9 +188,12 @@ export class TradeForensicReplayEngine {
       return this.emptyWindowMetrics(trade, windowLabel, windowEndMs)
     }
 
+    const shortSide = isShortSideTrade(trade)
     const highPrice = slice.reduce((max, c) => Math.max(max, c.high), slice[0]!.high)
     const lowPrice = slice.reduce((min, c) => Math.min(min, c.low), slice[0]!.low)
-    const closePrice = slice[slice.length - 1]!.close
+    const favorablePrice = shortSide ? lowPrice : highPrice
+    const adversePrice = shortSide ? highPrice : lowPrice
+    const pnlMove = shortSide ? trade.entryPrice - favorablePrice : favorablePrice - trade.entryPrice
 
     return {
       windowLabel,
@@ -157,11 +201,11 @@ export class TradeForensicReplayEngine {
       candleCount: slice.length,
       highPrice: roundTo(highPrice, 2),
       lowPrice: roundTo(lowPrice, 2),
-      closePrice: roundTo(closePrice, 2),
-      mfeFromEntryPct: computePctChange(highPrice, trade.entryPrice),
-      maeFromEntryPct: computePctChange(lowPrice, trade.entryPrice),
-      continuationFromExitPct: computePctChange(highPrice, trade.exitPrice),
-      maxPotentialPnl: roundTo((highPrice - trade.entryPrice) * trade.quantity, 2),
+      closePrice: roundTo(slice[slice.length - 1]!.close, 2),
+      mfeFromEntryPct: computeDirectionalPct(shortSide, favorablePrice, trade.entryPrice),
+      maeFromEntryPct: computeDirectionalPct(shortSide, adversePrice, trade.entryPrice),
+      continuationFromExitPct: computeDirectionalPct(shortSide, favorablePrice, trade.exitPrice),
+      maxPotentialPnl: roundTo(pnlMove * trade.quantity, 2),
     }
   }
 
@@ -198,12 +242,13 @@ export class TradeForensicReplayEngine {
       return { crossedAtMs: null, simulatedPnl: trade.realizedPnl, simulatedPnlPct: trade.realizedPnlPct }
     }
 
+    const shortSide = isShortSideTrade(trade)
     const exitOptionPrice = this.resolveOptionPriceAtTime(optionCandles, crossCandle.candleTimeMs, trade.exitPrice)
-    const simulatedPnl = roundTo((exitOptionPrice - trade.entryPrice) * trade.quantity, 2)
+    const delta = shortSide ? trade.entryPrice - exitOptionPrice : exitOptionPrice - trade.entryPrice
     return {
       crossedAtMs: crossCandle.candleTimeMs,
-      simulatedPnl,
-      simulatedPnlPct: computePctChange(exitOptionPrice, trade.entryPrice),
+      simulatedPnl: roundTo(delta * trade.quantity, 2),
+      simulatedPnlPct: computeDirectionalPct(shortSide, exitOptionPrice, trade.entryPrice),
     }
   }
 
@@ -217,8 +262,8 @@ export class TradeForensicReplayEngine {
     const activeCandles = underlyingCandles.filter(
       (c) => c.candleTimeMs > trade.openedAtMs && c.candleTimeMs <= trade.closedAtMs
     )
-    const isPut = trade.setup === 'BUY_PE' || trade.symbol.endsWith('PE')
-    return activeCandles.find((c) => (isPut ? c.high >= sl : c.low <= sl))
+    const bearish = isBearishTrade(trade)
+    return activeCandles.find((c) => (bearish ? c.high >= sl : c.low <= sl))
   }
 
   private resolveOptionPriceAtTime(
@@ -235,17 +280,18 @@ export class TradeForensicReplayEngine {
     inTradeMfePct: number,
     postExitContinuationPct: number
   ): ForensicTradeOutcomeClass {
+    const profile = getAssetClassProfile(trade.assetClass)
     const isTrailingExit = trade.exitReason.toLowerCase().includes('trailing')
-    if (isTrailingExit && postExitContinuationPct >= 10) return 'PREMATURE_SHAKEOUT'
+    if (isTrailingExit && postExitContinuationPct >= profile.shakeoutContinuationPct) return 'PREMATURE_SHAKEOUT'
     if (trade.realizedPnl > 0) return 'GOOD_PROFIT_LOCK'
-    if (inTradeMfePct < 1.5 && trade.realizedPnl <= 0) return 'DEAD_ON_ARRIVAL'
-    if (inTradeMfePct >= 4 && trade.realizedPnl < 0) return 'STOP_OUT_AFTER_GREEN'
+    if (inTradeMfePct < profile.deadOnArrivalMfePct && trade.realizedPnl <= 0) return 'DEAD_ON_ARRIVAL'
+    if (inTradeMfePct >= profile.stopOutAfterGreenMfePct && trade.realizedPnl < 0) return 'STOP_OUT_AFTER_GREEN'
     return 'STAGNANT_BLEED'
   }
 
   private computePredictedTargetPct(trade: ArchivedTradeRecord): number | null {
     if (!trade.aiOptionTarget || trade.entryPrice <= 0) return null
-    return computePctChange(trade.aiOptionTarget, trade.entryPrice)
+    return computeDirectionalPct(isShortSideTrade(trade), trade.aiOptionTarget, trade.entryPrice)
   }
 
   private computeDeviations(
@@ -277,9 +323,12 @@ export class TradeForensicReplayEngine {
     return candles.reduce((min, c) => Math.min(min, c.low), fallbackLow)
   }
 
-  private findHighestCandle(candles: readonly ForensicCandle[]): ForensicCandle | undefined {
+  private findFavorableCandle(candles: readonly ForensicCandle[], shortSide: boolean): ForensicCandle | undefined {
     if (candles.length === 0) return undefined
-    return candles.reduce((best, curr) => (curr.high > best.high ? curr : best), candles[0]!)
+    return candles.reduce(
+      (best, curr) => (shortSide ? (curr.low < best.low ? curr : best) : curr.high > best.high ? curr : best),
+      candles[0]!
+    )
   }
 
   private groupCandlesByToken(candles: readonly ForensicCandle[]): Map<number, ForensicCandle[]> {
