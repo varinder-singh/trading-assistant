@@ -2,6 +2,7 @@ import axios from "axios"
 import type { Connect as KiteConnectInstance } from "kiteconnect"
 import type { Candle } from "../types/analysis.js"
 import { getInstrumentToken } from "./kite.js"
+import { kiteHistoricalCoordinator, resolveKiteCandleTtlMs } from "./kite-historical-cache.js"
 import { resolveYahooTicker } from "../utils/symbol.js"
 
 type KiteHistoricalInterval = Parameters<KiteConnectInstance['getHistoricalData']>[1]
@@ -36,23 +37,54 @@ export async function getKiteCandles(
   interval: string,
   days: number
 ): Promise<Candle[]> {
-  const now = new Date()
-  const from = new Date(now)
-  from.setDate(from.getDate() - days)
-
-  const fromStr = formatToIST(from)
-  const toStr = formatToIST(now)
   const kiteInterval = KITE_INTERVAL_MAP[interval] ?? (interval as KiteHistoricalInterval)
+  const cacheKey = `kite:${token}:${kiteInterval}:${days}`
+  const ttlMs = resolveKiteCandleTtlMs(interval)
 
-  const data = await kc.getHistoricalData(token.toString(), kiteInterval, fromStr, toStr)
-  return data.map((d: any) => ({
-    time: new Date(d.date).getTime() / 1000,
-    open: d.open,
-    high: d.high,
-    low: d.low,
-    close: d.close,
-    volume: d.volume,
-  }))
+  return kiteHistoricalCoordinator.getOrFetch(cacheKey, ttlMs, async () => {
+    const now = new Date()
+    const from = new Date(now)
+    from.setDate(from.getDate() - days)
+
+    const fromStr = formatToIST(from)
+    const toStr = formatToIST(now)
+    const data = await kc.getHistoricalData(token.toString(), kiteInterval, fromStr, toStr)
+
+    return data.map((d: any) => ({
+      time: new Date(d.date).getTime() / 1000,
+      open: d.open,
+      high: d.high,
+      low: d.low,
+      close: d.close,
+      volume: d.volume,
+    }))
+  })
+}
+
+export async function getMacroCandles(
+  symbol: string,
+  kc?: KiteConnectInstance
+): Promise<{ candles1d: Candle[]; candles1h: Candle[] }> {
+  if (kc) {
+    try {
+      const token = await getInstrumentToken(kc, symbol)
+      if (!token) throw new Error(`Kite token not found for symbol: ${symbol}`)
+      const [candles1d, candles1h] = await Promise.all([
+        getKiteCandles(kc, token, '1d', 60),
+        getKiteCandles(kc, token, '1h', 30),
+      ])
+      return { candles1d, candles1h }
+    } catch (err) {
+      console.warn(`[Candles] Kite macro candles fetch failed, falling back to Yahoo for ${symbol}:`, err)
+    }
+  }
+
+  const yahooTicker = resolveYahooTicker(symbol)
+  const [candles1d, candles1h] = await Promise.all([
+    getCandles(yahooTicker, '1d', '60d'),
+    getCandles(yahooTicker, '1h', '1mo'),
+  ])
+  return { candles1d, candles1h }
 }
 
 export async function getKiteMultiTimeframeCandles(kc: KiteConnectInstance, symbol: string) {

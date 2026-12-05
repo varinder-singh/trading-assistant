@@ -828,6 +828,7 @@ export class UserSession extends EventEmitter {
       const allowsEquity = allowedUniverses.includes('EQUITY')
       const allowsStockOptions = allowedUniverses.includes('STOCK_OPTIONS')
       if (!allowsEquity && !allowsStockOptions) return
+      if (this.paperTrader.getMaxStockSlots() <= 0) return
 
       const tradingDate = new Date().toISOString().split('T')[0]!
       const alertId = await scannerAlertRepo.saveAlert({

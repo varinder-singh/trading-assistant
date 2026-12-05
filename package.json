@@ -23,6 +23,8 @@
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "backtest": "NODE_OPTIONS='--no-warnings' tsx src/scripts/backtest-agents.ts",
+    "forensic:daily": "TZ=UTC NODE_OPTIONS='--no-warnings' tsx src/scripts/forensic-daily.ts",
+    "backtest:strategies": "TZ=UTC NODE_OPTIONS='--no-warnings' tsx src/scripts/backtest-strategies.ts",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "format": "prettier --write ."

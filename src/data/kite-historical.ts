@@ -1,6 +1,7 @@
 import "dotenv/config"
 import type { Connect as KiteConnect } from "kiteconnect"
 import type { Candle } from "../types/analysis.js"
+import { kiteHistoricalCoordinator, resolveKiteCandleTtlMs } from "./kite-historical-cache.js"
 
 function getYesterdayTradingDate(): string {
   const yesterday = new Date()
@@ -26,7 +27,9 @@ export async function getYesterdayClosingOI(kc: KiteConnect, tokens: number[]): 
   return tokens.reduce(async (accPromise, token) => {
     const acc = await accPromise
     try {
-      const data = await kc.getHistoricalData(token.toString(), "day", from, to, false, true)
+      const data = await kiteHistoricalCoordinator.schedule(() =>
+        kc.getHistoricalData(token.toString(), "day", from, to, false, true)
+      )
       const lastCandle = data && data.length > 0 ? data[data.length - 1] : undefined
       if (lastCandle && lastCandle.oi !== undefined) {
         acc.set(token, lastCandle.oi)
@@ -54,16 +57,21 @@ export async function getIntradayBaseline(
   const fromStr = from.toISOString().replace("T", " ").split(".")[0]!
   const toStr = now.toISOString().replace("T", " ").split(".")[0]!
 
+  const cacheKey = `baseline:${token}:${interval}:${days}`
+  const ttlMs = resolveKiteCandleTtlMs(interval)
+
   try {
-    const data = await kc.getHistoricalData(token.toString(), interval, fromStr, toStr)
-    return data.map((d: any) => ({
-      time: new Date(d.date).getTime() / 1000,
-      open: d.open,
-      high: d.high,
-      low: d.low,
-      close: d.close,
-      volume: d.volume,
-    }))
+    return await kiteHistoricalCoordinator.getOrFetch(cacheKey, ttlMs, async () => {
+      const data = await kc.getHistoricalData(token.toString(), interval, fromStr, toStr)
+      return data.map((d: any) => ({
+        time: new Date(d.date).getTime() / 1000,
+        open: d.open,
+        high: d.high,
+        low: d.low,
+        close: d.close,
+        volume: d.volume,
+      }))
+    })
   } catch (err) {
     console.error(`[Historical] Failed to fetch baseline candles for token ${token}:`, err)
     return []

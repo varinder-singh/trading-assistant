@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { calculateVWAP } from './vwap.js'
+import { calculateVWAP, calculateVWAPZScore } from './vwap.js'
 import type { Candle } from '../types/analysis.js'
 
 describe('calculateVWAP', () => {
@@ -27,5 +27,13 @@ describe('calculateVWAP', () => {
     // total PV = 32000, total volume = 300
     // VWAP = 32000 / 300 = 106.666...
     expect(calculateVWAP([c1, c2])).toBeCloseTo(106.67, 2)
+  })
+
+  it('falls back to intraday session TWAP when all candles have zero volume (e.g. NIFTY 50 spot)', () => {
+    const c1 = mockCandle(24120, 24060, 24090, 0) // typical = 24090
+    const c2 = mockCandle(24180, 24120, 24150, 0) // typical = 24150
+    const twap = calculateVWAP([c1, c2])
+    expect(twap).toBe(24120)
+    expect(calculateVWAPZScore([c1, c2], twap)).toBeCloseTo(1, 5)
   })
 })

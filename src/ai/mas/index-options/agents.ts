@@ -195,8 +195,11 @@ ${regimePlaybook}
 ## MANDATORY MAS OUTPUT SCHEMA (OVERRIDE OUTPUT FORMAT ABOVE)
 1. Cite exact ground-truth indicator values in \`citedIndicators\` (\`rsi14\`, \`vwap\`, \`support\`, \`resistance\`).
 2. \`candidateIndexStopLoss\` and \`candidateIndexTargets\` MUST be on the underlying ${blackboard.symbol} INDEX scale (near ${blackboard.structureSlice.tf15m.price}).
-3. Playbook B (\`INSTITUTIONAL_TRAP\`) is ONLY permitted if the directional Reversal Quality Score >= ${blackboard.policy.minTrapReversalScore}/5.
-4. CRITICAL: You must NEVER respond with conversational text, commentary, or natural language disclaimers. Always respond with valid JSON only matching IndexStructureReport:
+3. CONTINUATION TARGET PROJECTION:
+   - On a BEARISH breakdown near intraday lows, NEVER set \`candidateIndexTargets[0]\` to nearby intraday \`support\`; project genuine continuation targets BELOW entry (>= 1.6x risk distance or 1.5x–2.5x ATR14 below entry).
+   - On a BULLISH breakout near intraday highs, NEVER set \`candidateIndexTargets[0]\` to nearby intraday \`resistance\`; project genuine continuation targets ABOVE entry (>= 1.6x risk distance or 1.5x–2.5x ATR14 above entry).
+4. Playbook B (\`INSTITUTIONAL_TRAP\`) is ONLY permitted if the directional Reversal Quality Score >= ${blackboard.policy.minTrapReversalScore}/5.
+5. CRITICAL: You must NEVER respond with conversational text, commentary, or natural language disclaimers. Always respond with valid JSON only matching IndexStructureReport:
 {
   "activeRegime": "SCALPER" | "TREND",
   "bias": "BULLISH" | "BEARISH" | "NEUTRAL",
@@ -684,6 +687,7 @@ CRITICAL INDEX OPTIONS RULES:
 1. If Structure is Bullish, Spot Price > VWAP, and ATM Call OI is contracting (ΔCE OI < 0 / Short Covering), this is an ACTIVE SHORT SQUEEZE, not a Bull Trap. Do NOT issue HARD_VETO.
 2. If signals are mixed (e.g. bullish technicals but low cumulative PCR), issue CHALLENGE_REDUCE_SIZE rather than HARD_VETO.
 3. Reserve HARD_VETO strictly for terminal conditions (e.g. VIX > circuit breaker, Pre-Flight Gate blocking the direction, buying calls directly into a non-moving massive resistance wall, or severe structural thesis breakdown).
+4. If \`verifyIndexPreFlightAndRRMargin\` reports \`isHardRiskVeto === false\` and only R:R target projection needs expansion (for example, a draft breakout target placed right on nearby intraday support/resistance), issue CHALLENGE_REDUCE_SIZE with a mandatory condition requiring the Judge to project structural continuation targets (>= 1.5R) and pass deterministic \`verifyFinalIndexTradePlan\` rather than HARD_VETO.
 
 CRITICAL: Respond with valid RFC 8259 JSON only matching IndexCriticReport:
 {

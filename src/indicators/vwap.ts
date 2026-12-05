@@ -10,18 +10,21 @@ export function calculateVWAP(candles: Candle[]): number {
   const lastDate = getDateStr(lastCandle.time)
   const todayCandles = candles.filter((c) => getDateStr(c.time) === lastDate)
 
-  const { cumulativePV, cumulativeVolume } = todayCandles.reduce(
+  const { cumulativePV, cumulativeVolume, cumulativeTypicalPrice } = todayCandles.reduce(
     (acc, c) => {
       const typicalPrice = (c.high + c.low + c.close) / 3
       return {
         cumulativePV: acc.cumulativePV + typicalPrice * c.volume,
         cumulativeVolume: acc.cumulativeVolume + c.volume,
+        cumulativeTypicalPrice: acc.cumulativeTypicalPrice + typicalPrice,
       }
     },
-    { cumulativePV: 0, cumulativeVolume: 0 }
+    { cumulativePV: 0, cumulativeVolume: 0, cumulativeTypicalPrice: 0 }
   )
 
-  return cumulativeVolume === 0 ? 0 : cumulativePV / cumulativeVolume
+  if (todayCandles.length === 0) return 0
+  if (cumulativeVolume > 0) return cumulativePV / cumulativeVolume
+  return cumulativeTypicalPrice / todayCandles.length
 }
 
 export function calculateVWAPZScore(candles: Candle[], vwap: number): number {

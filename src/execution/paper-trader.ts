@@ -15,7 +15,7 @@ import type { AIMacroTrend, TradingAgentType } from '../ai/types.js'
 import { eventHub } from '../utils/event-hub.js'
 import { forEachSequentially } from '../utils/sequential.js'
 import { candleBuilder as defaultCandleBuilder } from '../data/candle-builder.js'
-import { getMultiTimeframeCandles } from '../data/yahoo.js'
+import { getMacroCandles } from '../data/yahoo.js'
 import { getInstrumentToken } from '../data/kite.js'
 import { extractUnderlyingSymbol } from '../utils/symbol.js'
 import type { Connect as KiteConnect } from 'kiteconnect'
@@ -339,7 +339,7 @@ export class PaperTrader extends EventEmitter {
       const symbol = extractUnderlyingSymbol(pos.symbol)
 
       const [macro, underlyingToken] = await Promise.all([
-        getMultiTimeframeCandles(symbol, this.kc),
+        getMacroCandles(symbol, this.kc),
         getInstrumentToken(this.kc, symbol),
       ])
 
@@ -801,7 +801,7 @@ export class PaperTrader extends EventEmitter {
     }
 
     if (this.isStockPoolFull(params.context)) {
-      const maxStockSlots = this.maxConcurrentPositions - this.maxIndexPositions
+      const maxStockSlots = this.getMaxStockSlots()
       logger.info(
         `❌ [PAPER TRADE] Stock pool limit reached (${maxStockSlots}/${this.maxConcurrentPositions} slots; ${this.maxIndexPositions} reserved for NIFTY Index). Skipping ${params.symbol}`
       )
@@ -880,15 +880,25 @@ export class PaperTrader extends EventEmitter {
   }
 
   /**
+   * Returns maximum slots available for Equities/Stock Options after reserving `maxIndexPositions`.
+   */
+  public getMaxStockSlots(): number {
+    if (this.maxIndexPositions <= 0) return this.maxConcurrentPositions
+    return Math.max(0, this.maxConcurrentPositions - this.maxIndexPositions)
+  }
+
+  /**
    * Enforces the user's balanced position pool between NIFTY Index Options and Stocks/Stock Options.
-   * Reserves `maxIndexPositions` slots exclusively for Index Options when total pool > maxIndexPositions.
+   * Reserves `maxIndexPositions` slots exclusively for Index Options, blocking stock trades when stock slots reach 0.
    */
   private isStockPoolFull(context?: TradeContext): boolean {
     const isStockAsset = context?.assetClass === 'EQUITY' || context?.assetClass === 'STOCK_OPTION'
     if (!isStockAsset) return false
-    if (this.maxIndexPositions <= 0 || this.maxConcurrentPositions <= this.maxIndexPositions) return false
+    if (this.maxIndexPositions <= 0) return false
 
-    const maxStockSlots = this.maxConcurrentPositions - this.maxIndexPositions
+    const maxStockSlots = this.getMaxStockSlots()
+    if (maxStockSlots === 0) return true
+
     const activeStockCount = this.getAllPositions().filter(
       (p) => p.assetClass === 'EQUITY' || p.assetClass === 'STOCK_OPTION'
     ).length

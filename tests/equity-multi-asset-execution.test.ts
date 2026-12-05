@@ -837,6 +837,48 @@ describe('Stock Option Enhancements: 4 Active Positions, Ratchets & Stagnation',
     expect(niftyRes.success).toBe(true)
   })
 
+  it('blocks all EQUITY and STOCK_OPTION entries when maxIndexPositions >= maxActivePositions (0 stock slots)', async () => {
+    paperTrader.configurePool({
+      maxActivePositions: 16,
+      maxIndexPositions: 16,
+      maxDailyTrades: 30,
+    })
+
+    expect(paperTrader.getMaxStockSlots()).toBe(0)
+
+    const equityAttempt = await paperTrader.placeOrder({
+      symbol: 'RELIANCE',
+      token: 7101,
+      side: 'BUY',
+      quantity: 10,
+      price: 1200,
+      context: { assetClass: 'EQUITY', product: 'MIS', aiStopLoss: 1185, aiTarget: 1230 },
+    })
+    expect(equityAttempt.success).toBe(false)
+    expect(equityAttempt.error).toBe('Maximum stock pool positions reached (slots reserved for Index)')
+
+    const stockOptAttempt = await paperTrader.placeOrder({
+      symbol: 'ASTRAL26DEC1480CE',
+      token: 7102,
+      side: 'BUY',
+      quantity: 425,
+      price: 25,
+      context: { assetClass: 'STOCK_OPTION', product: 'MIS', lotSize: 425, aiStopLoss: 18, aiTarget: 36 },
+    })
+    expect(stockOptAttempt.success).toBe(false)
+    expect(stockOptAttempt.error).toBe('Maximum stock pool positions reached (slots reserved for Index)')
+
+    const indexAttempt = await paperTrader.placeOrder({
+      symbol: 'NIFTY26DEC26000CE',
+      token: 7103,
+      side: 'BUY',
+      quantity: 65,
+      price: 140,
+      context: { assetClass: 'INDEX_OPTION', product: 'MIS', lotSize: 65, aiStopLoss: 115, aiTarget: 190 },
+    })
+    expect(indexAttempt.success).toBe(true)
+  })
+
   it('queues and fills Wave Pullback Limit Orders on retracement ticks and cancels on invalidation', async () => {
     await paperTrader.queuePendingOrder({
       id: 'wave_pullback_1',

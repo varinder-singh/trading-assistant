@@ -164,6 +164,40 @@ export interface ActiveAnalysisSnapshotsTable {
   updatedAt: string
 }
 
+export interface ForensicTradeCandlesTable {
+  id: string
+  tradingDate: string
+  symbol: string
+  instrumentToken: number
+  instrumentRole: 'OPTION' | 'UNDERLYING' | 'BENCHMARK' | 'FUTURES' | string
+  intervalMins: number
+  candleTimeMs: string | number
+  open: string | number
+  high: string | number
+  low: string | number
+  close: string | number
+  volume: string | number
+  oi: string | number
+  createdAt: string
+}
+
+export interface DailyForensicReportsTable {
+  id: string
+  tradingDate: string
+  userId: string
+  totalTrades: number
+  winCount: number
+  lossCount: number
+  realizedPnl: string | number
+  meanExitDeviationPct: string | number
+  meanSlDeviationPct: string | number
+  meanTargetDeviationPct: string | number
+  reportPayload: unknown
+  calibrationPayload: unknown
+  createdAt: string
+  updatedAt: string
+}
+
 export interface Database {
   profiles: ProfilesTable
   brokerAccounts: BrokerAccountsTable
@@ -175,6 +209,8 @@ export interface Database {
   ivHistory: IvHistoryTable
   scannerAlerts: ScannerAlertsTable
   activeAnalysisSnapshots: ActiveAnalysisSnapshotsTable
+  forensicTradeCandles: ForensicTradeCandlesTable
+  dailyForensicReports: DailyForensicReportsTable
 }
 
 const dbUrl = process.env.SUPABASE_DB_URL ?? process.env.DATABASE_URL
