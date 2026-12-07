@@ -34,6 +34,7 @@ const stockOptionsRiskPerTrade = ref<number | null>(null)
 const maxActivePositions = ref(10)
 const maxIndexPositions = ref(2)
 const maxDailyTrades = ref(30)
+const maxDailyLoss = ref<number | null>(null)
 const enablePullbackEntry = ref(true)
 
 const kiteApiKey = ref('')
@@ -95,6 +96,7 @@ const fetchProfile = async () => {
       if (data.maxDailyTrades !== undefined && data.maxDailyTrades !== null) {
         maxDailyTrades.value = Number(data.maxDailyTrades) || 30
       }
+      maxDailyLoss.value = parseOptNum(data.maxDailyLoss)
       if (data.enablePullbackEntry !== undefined && data.enablePullbackEntry !== null) {
         enablePullbackEntry.value = Boolean(data.enablePullbackEntry)
       }
@@ -183,6 +185,7 @@ const saveProfile = async () => {
       maxActivePositions: Number(maxActivePositions.value) > 0 ? Number(maxActivePositions.value) : 10,
       maxIndexPositions: Number(maxIndexPositions.value) >= 0 ? Number(maxIndexPositions.value) : 2,
       maxDailyTrades: Number(maxDailyTrades.value) > 0 ? Number(maxDailyTrades.value) : 30,
+      maxDailyLoss: toOptNum(maxDailyLoss.value),
       enablePullbackEntry: Boolean(enablePullbackEntry.value),
       enableUsMarket: Boolean(enableUsMarket.value),
       alpacaTradingMode: alpacaTradingMode.value,
@@ -725,7 +728,7 @@ onMounted(() => {
               </div>
 
               <!-- Pool Allocation: NIFTY vs Stocks & Wave Pullback Entry -->
-              <div class="grid grid-cols-1 md:grid-cols-4 gap-6 pt-2">
+              <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-6 pt-2">
                 <div class="space-y-2">
                   <label class="text-sm font-medium text-gray-700">Total Active Position Pool</label>
                   <input
@@ -768,6 +771,20 @@ onMounted(() => {
                     class="w-full px-4 py-2 bg-white border border-gray-300 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none text-sm"
                   />
                   <p class="text-[11px] text-gray-500">Max intraday trades per session</p>
+                </div>
+
+                <div class="space-y-2">
+                  <label class="text-sm font-medium text-gray-700">Daily Loss Kill-Switch (₹)</label>
+                  <input
+                    v-model.number="maxDailyLoss"
+                    data-test="max-daily-loss-input"
+                    type="number"
+                    min="0"
+                    step="500"
+                    placeholder="Default (₹20,000)"
+                    class="w-full px-4 py-2 bg-white border border-gray-300 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none text-sm"
+                  />
+                  <p class="text-[11px] text-gray-500">Halts new entries on realized daily loss</p>
                 </div>
 
                 <div class="space-y-2">

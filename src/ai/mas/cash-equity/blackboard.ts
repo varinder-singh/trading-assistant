@@ -3,6 +3,13 @@ import { MarketRegistry } from '../../../markets/registry.js'
 import type { IMarketSession, MarketId } from '../../../markets/types.js'
 import { PeerCredenceRegistry } from '../core/contracts.js'
 import { downsampleNumbers, toTimeframeSlice } from '../core/mediator.js'
+import {
+  auditEntryStructureProximity,
+  isTrappedAboveSupport,
+  isTrappedUnderResistance,
+  parseSessionMinuteOfDay,
+  resolveIstMinuteOfDay,
+} from '../core/structure-entry-audit.js'
 import type { AgentMessage, CitedIndicatorMap, ConflictMatrix } from '../core/types.js'
 import {
   DEFAULT_CASH_EQUITY_POLICY,
@@ -303,14 +310,34 @@ export class CashEquityBlackboardScoper {
   private extractGateMetrics(input: RawRecord, marketId: MarketId) {
     const tf15m = asRecord(input.tf15m)
     const tf5m = asRecord(input.tf5m)
+    const micro = asRecord(input.microstructure)
     const bench = this.extractBenchmarkObject(input)
     const holdingMode = resolveEquityHoldingMode(input, marketId)
     const shortable = input.shortable === false ? false : true
+    const price = Number(tf15m.price ?? 0)
+    const vwap = Number(tf15m.vwap ?? 0)
+    const structureAudit = auditEntryStructureProximity({
+      price,
+      support: Number(tf15m.support ?? 0),
+      resistance: Number(tf15m.resistance ?? 0),
+      vwap,
+      atr14: Number(tf15m.atr14 ?? 0),
+      dayHigh: Number(micro.dayHigh ?? input.dayHigh ?? 0),
+      dayLow: Number(micro.dayLow ?? input.dayLow ?? 0),
+    })
+    const sessionMinuteIst =
+      marketId === 'NSE'
+        ? (parseSessionMinuteOfDay(input.time as string | Date | number | undefined) ?? resolveIstMinuteOfDay())
+        : null
 
     return {
       marketId,
       holdingMode,
       shortable,
+      price,
+      vwap,
+      structureAudit,
+      sessionMinuteIst,
       rsi15m: Number(tf15m.rsi ?? tf15m.rsi14 ?? 50),
       rsi5m: Number(tf5m.rsi ?? tf5m.rsi14 ?? 50),
       benchmarkSymbol: bench?.symbol ?? 'BENCHMARK',
@@ -327,8 +354,22 @@ export class CashEquityBlackboardScoper {
     const rsiBlocksLong = metrics.rsi15m > this.policy.maxRsi15mForLong || metrics.rsi5m > this.policy.maxRsi5mForLong
     const rsiBlocksShort =
       metrics.rsi15m < this.policy.minRsi15mForShort || metrics.rsi5m < this.policy.minRsi5mForShort
+    const resistanceTrapBlocksLong = isTrappedUnderResistance(metrics.structureAudit)
+    const supportTrapBlocksShort = isTrappedAboveSupport(metrics.structureAudit)
 
-    const cncShortBlocked = metrics.marketId === 'NSE' && metrics.holdingMode === 'CNC'
+    const isNseCnc = metrics.marketId === 'NSE' && metrics.holdingMode === 'CNC'
+    const btstWindowBlocked =
+      isNseCnc &&
+      metrics.sessionMinuteIst !== null &&
+      (metrics.sessionMinuteIst < this.policy.btstEntryStartMinuteIst ||
+        metrics.sessionMinuteIst > this.policy.btstEntryEndMinuteIst)
+    const btstDayRangeBlocked =
+      isNseCnc &&
+      metrics.structureAudit.dayRangePosition !== null &&
+      metrics.structureAudit.dayRangePosition < this.policy.btstMinDayRangePosition
+    const btstBelowVwapBlocked = isNseCnc && metrics.price > 0 && metrics.vwap > 0 && metrics.price < metrics.vwap
+
+    const cncShortBlocked = isNseCnc
     const cashAccountShortBlocked = metrics.marketId !== 'NSE' && metrics.holdingMode === 'CASH'
     const nonShortableBlocked = !metrics.shortable
 
@@ -343,6 +384,20 @@ export class CashEquityBlackboardScoper {
             `Exhaustion guard: 15m RSI (${metrics.rsi15m.toFixed(1)}) / 5m RSI (${metrics.rsi5m.toFixed(1)}) overextended for longs.`,
           ]
         : []),
+      ...(resistanceTrapBlocksLong
+        ? [
+            `Structure trap guard: spot is pinned inside <0.25% overhead resistance or overextended at Day-0 high for longs.`,
+          ]
+        : []),
+      ...(btstWindowBlocked ? [`BTST CNC entries are restricted to the 14:15-15:15 IST closing-strength window.`] : []),
+      ...(btstDayRangeBlocked
+        ? [
+            `BTST CNC closing-strength guard: dayRangePosition (${(metrics.structureAudit.dayRangePosition ?? 0).toFixed(2)}) is below 0.75.`,
+          ]
+        : []),
+      ...(btstBelowVwapBlocked
+        ? [`BTST CNC closing-strength guard: price (${metrics.price}) must close above VWAP (${metrics.vwap}).`]
+        : []),
     ]
 
     const shortBlocks = [
@@ -354,6 +409,11 @@ export class CashEquityBlackboardScoper {
       ...(rsiBlocksShort
         ? [
             `Exhaustion guard: 15m RSI (${metrics.rsi15m.toFixed(1)}) / 5m RSI (${metrics.rsi5m.toFixed(1)}) exhausted for shorts.`,
+          ]
+        : []),
+      ...(supportTrapBlocksShort
+        ? [
+            `Structure trap guard: spot is pinned inside <0.25% intraday support or overextended at Day-0 low for shorts.`,
           ]
         : []),
       ...(cncShortBlocked ? ['SEBI prohibits overnight shorting of cash equities in CNC holding mode.'] : []),

@@ -34,6 +34,11 @@ export interface CashEquityPolicyConfig {
   readonly maxRsi5mForLong: number
   readonly minBenchmarkMovePct: number
   readonly maxIntradayTargetPct: number
+  readonly btstEntryStartMinuteIst: number
+  readonly btstEntryEndMinuteIst: number
+  readonly btstMinDayRangePosition: number
+  readonly maxOvernightCncPositions: number
+  readonly cncMaxHoldTradingDays: number
   readonly intradayBounds: CashEquityRiskBounds
   readonly swingBounds: CashEquityRiskBounds
 }
@@ -48,6 +53,11 @@ export const DEFAULT_CASH_EQUITY_POLICY: CashEquityPolicyConfig = Object.freeze(
   maxRsi5mForLong: 80,
   minBenchmarkMovePct: 0.2,
   maxIntradayTargetPct: 0.05,
+  btstEntryStartMinuteIst: 855,
+  btstEntryEndMinuteIst: 915,
+  btstMinDayRangePosition: 0.75,
+  maxOvernightCncPositions: 3,
+  cncMaxHoldTradingDays: 3,
   intradayBounds: Object.freeze({
     minSlPct: 0.004,
     maxSlPct: 0.03,
@@ -55,9 +65,9 @@ export const DEFAULT_CASH_EQUITY_POLICY: CashEquityPolicyConfig = Object.freeze(
     minRiskRewardRatio: 1.4,
   }),
   swingBounds: Object.freeze({
-    minSlPct: 0.008,
-    maxSlPct: 0.05,
-    maxTargetPct: 0.12,
+    minSlPct: 0.015,
+    maxSlPct: 0.02,
+    maxTargetPct: 0.08,
     minRiskRewardRatio: 1.5,
   }),
 })

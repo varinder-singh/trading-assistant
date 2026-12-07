@@ -40,6 +40,7 @@ import {
 } from './expiry-risk-profile.js'
 
 import { createLogger } from '../utils/logger.js'
+import { countElapsedNseTradingDays, resolveIstMinuteOfDay } from '../ai/mas/core/structure-entry-audit.js'
 import {
   parseOptionalPositiveNumber,
   resolveAssetRiskBudget,
@@ -59,6 +60,8 @@ export class PaperTrader extends EventEmitter {
   private recentExits: Map<string, Date> = new Map()
   public maxConcurrentPositions = Number(process.env.MAX_ACTIVE_POSITIONS || process.env.MAX_PAPER_POSITIONS || 10)
   public maxIndexPositions = Number(process.env.MAX_INDEX_POSITIONS || 2)
+  public maxOvernightCncPositions = Number(process.env.MAX_OVERNIGHT_CNC_POSITIONS || 3)
+  public cncMaxHoldTradingDays = Number(process.env.CNC_MAX_HOLD_TRADING_DAYS || 3)
   public entryCooldownMins = Number(process.env.ENTRY_COOLDOWN_MINS || 15)
   private inFlightOrders: Set<string> = new Set()
 
@@ -66,7 +69,7 @@ export class PaperTrader extends EventEmitter {
   private positionManagerTimer?: NodeJS.Timeout
 
   public maxDailyTrades = Number(process.env.MAX_DAILY_TRADES || 30)
-  private maxDailyLoss = Number(process.env.MAX_DAILY_LOSS || -20000)
+  private maxDailyLoss = this.resolveDefaultMaxDailyLoss()
   private todayRealizedPnL = 0
   private todayTradeCount = 0
   private tradingHalted = false
@@ -104,6 +107,7 @@ export class PaperTrader extends EventEmitter {
       maxActivePositions?: number | null | undefined
       maxIndexPositions?: number | null | undefined
       maxDailyTrades?: number | null | undefined
+      maxDailyLoss?: string | number | null | undefined
       maxEntriesPer30mWindow?: number | null | undefined
     } & UserCapitalProfile
   ): void {
@@ -115,6 +119,9 @@ export class PaperTrader extends EventEmitter {
     }
     if (config.maxDailyTrades && config.maxDailyTrades > 0) {
       this.maxDailyTrades = Number(config.maxDailyTrades)
+    }
+    if (config.maxDailyLoss !== undefined) {
+      this.maxDailyLoss = this.resolveConfiguredMaxDailyLoss(config.maxDailyLoss)
     }
     if (config.maxEntriesPer30mWindow && config.maxEntriesPer30mWindow > 0) {
       this.maxEntriesPer30mWindow = Number(config.maxEntriesPer30mWindow)
@@ -137,6 +144,27 @@ export class PaperTrader extends EventEmitter {
     if (config.stockOptionsRiskPerTrade !== undefined) {
       this.stockOptionsRiskPerTrade = parseOptionalPositiveNumber(config.stockOptionsRiskPerTrade)
     }
+    this.tradingHalted = this.todayTradeCount >= this.maxDailyTrades || this.todayRealizedPnL <= this.maxDailyLoss
+  }
+
+  public getMaxDailyLoss(): number {
+    return this.maxDailyLoss
+  }
+
+  public isTradingHalted(): boolean {
+    return this.tradingHalted
+  }
+
+  private resolveDefaultMaxDailyLoss(): number {
+    const parsed = parseOptionalPositiveNumber(Math.abs(Number(process.env.MAX_DAILY_LOSS)))
+    return -(parsed ?? 20000)
+  }
+
+  private resolveConfiguredMaxDailyLoss(raw: string | number | null): number {
+    if (raw === null) return this.resolveDefaultMaxDailyLoss()
+    if (typeof raw === 'string' && raw.trim() === '') return this.resolveDefaultMaxDailyLoss()
+    const parsed = parseOptionalPositiveNumber(Math.abs(Number(raw)))
+    return parsed !== null ? -parsed : this.resolveDefaultMaxDailyLoss()
   }
 
   /**
@@ -551,7 +579,14 @@ export class PaperTrader extends EventEmitter {
     const minutes = Number(minutesStr) || 0
 
     this.checkIntradaySquareOff(hours, minutes)
+    this.checkCncSwingExpiryAtClose(hours, minutes)
     this.checkMarketClose(hours, minutes)
+  }
+
+  private checkCncSwingExpiryAtClose(hours: number, minutes: number): void {
+    const timeInMinutes = hours * 60 + minutes
+    if (timeInMinutes < 15 * 60) return
+    void this.enforceCncSwingTimeStops()
   }
 
   private checkIntradaySquareOff(hours: number, minutes: number): void {
@@ -808,6 +843,13 @@ export class PaperTrader extends EventEmitter {
       return { valid: false, error: 'Maximum stock pool positions reached (slots reserved for Index)' }
     }
 
+    if (this.isOvernightCncPoolFull(params.context)) {
+      logger.info(
+        `❌ [PAPER TRADE] Overnight CNC pool limit reached (${this.maxOvernightCncPositions} slots). Skipping ${params.symbol}`
+      )
+      return { valid: false, error: 'Maximum overnight CNC positions reached' }
+    }
+
     if (this.positions.has(params.symbol)) {
       logger.info(`❌ [PAPER TRADE] Position already exists for ${params.symbol}. Skipping duplicate entry.`)
       return { valid: false, error: 'Position already exists for this symbol' }
@@ -958,8 +1000,11 @@ export class PaperTrader extends EventEmitter {
     const fallbackBudget = parseOptionalPositiveNumber(process.env.EQUITY_RISK_PER_TRADE) ?? 1500
     const riskBudget = budget.maxRiskPerTrade ?? fallbackBudget
     const entry = price || 1
-    const sl = context?.aiStopLoss || entry * 0.98
-    const slDistance = Math.max(Math.abs(entry - sl), entry * 0.005)
+    const isCnc = context?.product === 'CNC'
+    const minSlRatio = isCnc ? Number(process.env.CNC_SWING_MIN_SL_PCT || 0.015) : 0.005
+    const maxSlRatio = isCnc ? Number(process.env.CNC_SWING_MAX_SL_PCT || 0.02) : Infinity
+    const sl = context?.aiStopLoss ?? entry * (isCnc ? 0.9825 : 0.98)
+    const slDistance = Math.min(Math.max(Math.abs(entry - sl), entry * minSlRatio), entry * maxSlRatio)
     let qty = Math.max(1, Math.floor(riskBudget / slDistance))
     if (budget.allocatedCapital !== null && entry > 0) {
       const remaining = Math.max(0, budget.allocatedCapital - this.getDeployedCapital('EQUITY'))
@@ -1621,9 +1666,12 @@ export class PaperTrader extends EventEmitter {
   }
 
   private applyEquityEntryStopGuard(pos: PaperPosition): void {
-    const isIntraday = pos.product !== 'CNC'
-    const maxSlPct = isIntraday ? Number(process.env.INTRADAY_EQUITY_MAX_SL_PCT || 0.006) : 0.03
-    const fallbackPct = isIntraday ? maxSlPct : 0.015
+    if (pos.product === 'CNC') {
+      this.applyCncSwingEntryStopGuard(pos)
+      return
+    }
+    const maxSlPct = Number(process.env.INTRADAY_EQUITY_MAX_SL_PCT || 0.006)
+    const fallbackPct = maxSlPct
 
     if (pos.side === 'SELL') {
       const ceiling = Number((pos.avgEntryPrice * (1 + maxSlPct)).toFixed(2))
@@ -1636,6 +1684,21 @@ export class PaperTrader extends EventEmitter {
     const floor = Number((pos.avgEntryPrice * (1 - maxSlPct)).toFixed(2))
     if (pos.aiStopLoss === undefined || pos.aiStopLoss < floor || pos.aiStopLoss >= pos.avgEntryPrice) {
       pos.aiStopLoss = Number((pos.avgEntryPrice * (1 - fallbackPct)).toFixed(2))
+    }
+  }
+
+  private applyCncSwingEntryStopGuard(pos: PaperPosition): void {
+    const minSlPct = Number(process.env.CNC_SWING_MIN_SL_PCT || 0.015)
+    const maxSlPct = Number(process.env.CNC_SWING_MAX_SL_PCT || 0.02)
+    const minStop = Number((pos.avgEntryPrice * (1 - maxSlPct)).toFixed(2))
+    const maxStop = Number((pos.avgEntryPrice * (1 - minSlPct)).toFixed(2))
+    if (
+      pos.aiStopLoss === undefined ||
+      pos.aiStopLoss < minStop ||
+      pos.aiStopLoss > maxStop ||
+      pos.aiStopLoss >= pos.avgEntryPrice
+    ) {
+      pos.aiStopLoss = Number((pos.avgEntryPrice * 0.9825).toFixed(2))
     }
   }
 
@@ -1718,6 +1781,52 @@ export class PaperTrader extends EventEmitter {
     if (holdMs < maxHoldMs) return false
     const gainPct = (price - pos.avgEntryPrice) / pos.avgEntryPrice
     return gainPct < 0.04
+  }
+
+  private getOvernightCncPositions(): PaperPosition[] {
+    return this.getAllPositions().filter((pos) => pos.assetClass === 'EQUITY' && pos.product === 'CNC')
+  }
+
+  private isOvernightCncPoolFull(context?: TradeContext): boolean {
+    if (context?.assetClass !== 'EQUITY' || context?.product !== 'CNC') return false
+    return this.getOvernightCncPositions().length >= this.maxOvernightCncPositions
+  }
+
+  private isCncSwingExpired(pos: PaperPosition, now: Date = new Date()): boolean {
+    if (pos.assetClass !== 'EQUITY' || pos.product !== 'CNC') return false
+    const elapsedDays = countElapsedNseTradingDays(pos.timestamp, now)
+    if (elapsedDays < this.cncMaxHoldTradingDays) return false
+    if (elapsedDays > this.cncMaxHoldTradingDays) return true
+    const istMinute = resolveIstMinuteOfDay(now)
+    return istMinute !== null && istMinute >= 15 * 60
+  }
+
+  private async exitOnCncSwingExpiry(pos: PaperPosition, price: number, now: Date = new Date()): Promise<void> {
+    const elapsedDays = countElapsedNseTradingDays(pos.timestamp, now)
+    logger.info(`[EXIT] ⏳ CNC Swing T+${elapsedDays} Time-Stop (15:00 IST) for ${pos.symbol} @ ₹${price.toFixed(2)}`)
+    this.emit('notification', {
+      title: '⏳ CNC Swing Time-Stop',
+      message: `${pos.symbol} exited @ ₹${price.toFixed(2)} after T+${elapsedDays} trading days (15:00 IST horizon).`,
+      type: 'info',
+    })
+    await this.placeOrder({
+      symbol: pos.symbol,
+      token: pos.token,
+      side: pos.side === 'SELL' ? 'BUY' : 'SELL',
+      quantity: pos.quantity,
+      price,
+      context: { aiReasoning: `CNC Swing T+${this.cncMaxHoldTradingDays} Time-Stop (15:00 IST)` },
+    })
+  }
+
+  async enforceCncSwingTimeStops(now: Date = new Date()): Promise<PaperPosition[]> {
+    const expired = this.getOvernightCncPositions().filter(
+      (pos) => !this.exitingPositions.has(pos.symbol) && this.isCncSwingExpired(pos, now)
+    )
+    await forEachSequentially(expired, (pos) =>
+      this.exitOnCncSwingExpiry(pos, pos.currentPrice || pos.avgEntryPrice, now)
+    )
+    return expired
   }
 
   private isIntradayEquityStagnant(pos: PaperPosition, price: number): boolean {
@@ -1836,6 +1945,11 @@ export class PaperTrader extends EventEmitter {
       return
     }
 
+    if (this.isCncSwingExpired(pos)) {
+      await this.exitOnCncSwingExpiry(pos, price)
+      return
+    }
+
     if (pos.aiStopLoss && price >= pos.aiStopLoss) {
       await this.exitOnStopLossHit(pos, price, entryPrice)
       return
@@ -1888,6 +2002,11 @@ export class PaperTrader extends EventEmitter {
 
     if (this.isIntradayEquityStagnant(pos, price)) {
       await this.exitOnEquityStagnation(pos, price)
+      return
+    }
+
+    if (this.isCncSwingExpired(pos)) {
+      await this.exitOnCncSwingExpiry(pos, price)
       return
     }
 

@@ -1,6 +1,6 @@
 import { getRatchetedStopLoss, getShortRatchetedStopLoss } from '../execution/expiry-risk-profile.js'
 import { getAssetClassProfile, getVariantsForAssetClass, isBearishTrade } from './asset-class-profiles.js'
-import { parseIstTimestampMs, roundTo } from './math.js'
+import { parseIstTimestampMs, resolveIstMinuteOfDay, roundTo } from './math.js'
 import {
   BACKTEST_ASSET_CLASSES,
   type ArchivedTradeRecord,
@@ -99,10 +99,14 @@ export class StrategyBacktestRunner {
     candlesBySymbol: ReadonlyMap<string, readonly ForensicCandle[]>,
     mode: VariantAdaptationMode
   ): StrategyVariantSummary {
-    const sims = trades.map((trade) => {
+    const orderedTrades = [...trades].sort((a, b) => a.openedAtMs - b.openedAtMs)
+    const sims = orderedTrades.reduce<readonly StrategyTradeSimulation[]>((priorSims, trade) => {
       const effectiveVariant = mode === 'ADAPT_BY_CLASS' ? this.adaptVariantForTrade(trade, variant) : variant
-      return this.simulateTradeForVariant(trade, effectiveVariant, candlesByToken, candlesBySymbol)
-    })
+      const sim = this.isDailyLossKillSwitchTriggered(trade, effectiveVariant, priorSims)
+        ? this.buildSkippedSimulation(trade, 'DAILY_LOSS_KILL_SWITCH')
+        : this.simulateTradeForVariant(trade, effectiveVariant, candlesByToken, candlesBySymbol)
+      return [...priorSims, sim]
+    }, [])
     const takenSims = sims.filter((sim) => sim.taken)
     return this.toVariantSummary(
       variant,
@@ -110,6 +114,18 @@ export class StrategyBacktestRunner {
       sims.length - takenSims.length,
       this.aggregateStats(takenSims)
     )
+  }
+
+  private isDailyLossKillSwitchTriggered(
+    trade: ArchivedTradeRecord,
+    variant: StrategyVariantConfig,
+    priorSims: readonly StrategyTradeSimulation[]
+  ): boolean {
+    if (!variant.dailyMaxLossLimit || variant.dailyMaxLossLimit <= 0) return false
+    const realizedSoFar = priorSims
+      .filter((s) => s.taken && s.tradingDate === trade.tradingDate && s.simulatedExitTimeMs <= trade.openedAtMs)
+      .reduce((sum, s) => sum + s.simulatedPnl, 0)
+    return realizedSoFar <= -variant.dailyMaxLossLimit
   }
 
   private adaptVariantForTrade(trade: ArchivedTradeRecord, variant: StrategyVariantConfig): StrategyVariantConfig {
@@ -132,10 +148,21 @@ export class StrategyBacktestRunner {
     variant: StrategyVariantConfig,
     candlesBySymbol: ReadonlyMap<string, readonly ForensicCandle[]>
   ): string | null {
+    const windowReason = this.checkTimeWindowFilter(trade, variant)
+    if (windowReason) return windowReason
     const rsiReason = this.checkRsiBounds(trade, variant)
     if (rsiReason) return rsiReason
     if (!variant.requireBenchmarkAlignment) return null
     return this.checkBenchmarkFilter(trade, variant, candlesBySymbol)
+  }
+
+  private checkTimeWindowFilter(trade: ArchivedTradeRecord, variant: StrategyVariantConfig): string | null {
+    if (!variant.blockEntryWindowsIst || variant.blockEntryWindowsIst.length === 0) return null
+    const minuteOfDay = resolveIstMinuteOfDay(trade.openedAtMs)
+    const blocked = variant.blockEntryWindowsIst.find(
+      (w) => minuteOfDay >= w.startMinuteOfDay && minuteOfDay < w.endMinuteOfDay
+    )
+    return blocked ? 'MIDDAY_CHOP_11_13_IST' : null
   }
 
   private checkRsiBounds(trade: ArchivedTradeRecord, variant: StrategyVariantConfig): string | null {
@@ -343,11 +370,13 @@ export class StrategyBacktestRunner {
 
     return {
       tradeId: trade.id,
+      tradingDate: trade.tradingDate,
       symbol: trade.symbol,
       taken: true,
       usedFallbackCandles: false,
       skipReason: null,
       simulatedExitPrice: exitPrice,
+      simulatedExitTimeMs: exitTimeMs,
       simulatedExitReason: exitReason,
       simulatedPnl: roundTo(pnlDelta * trade.quantity, 2),
       simulatedPnlPct: computeTradeReturnPct(trade.side, exitPrice, trade.entryPrice),
@@ -358,11 +387,13 @@ export class StrategyBacktestRunner {
   private buildSkippedSimulation(trade: ArchivedTradeRecord, skipReason: string): StrategyTradeSimulation {
     return {
       tradeId: trade.id,
+      tradingDate: trade.tradingDate,
       symbol: trade.symbol,
       taken: false,
       usedFallbackCandles: false,
       skipReason,
       simulatedExitPrice: 0,
+      simulatedExitTimeMs: trade.openedAtMs,
       simulatedExitReason: skipReason,
       simulatedPnl: 0,
       simulatedPnlPct: 0,
@@ -373,11 +404,13 @@ export class StrategyBacktestRunner {
   private buildFallbackSimulation(trade: ArchivedTradeRecord): StrategyTradeSimulation {
     return {
       tradeId: trade.id,
+      tradingDate: trade.tradingDate,
       symbol: trade.symbol,
       taken: true,
       usedFallbackCandles: true,
       skipReason: null,
       simulatedExitPrice: trade.exitPrice,
+      simulatedExitTimeMs: trade.closedAtMs,
       simulatedExitReason: trade.exitReason,
       simulatedPnl: trade.realizedPnl,
       simulatedPnlPct: trade.realizedPnlPct,

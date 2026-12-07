@@ -167,9 +167,11 @@ You have exclusive tools \`inspectEquitySwingsAndVwap\`, \`inspectEquityMicrostr
 
 ## UNLEVERAGED EQUITY RULES
 1. \`candidateStopLoss\` and \`candidateTargets\` MUST be denominated in underlying ${blackboard.symbol} stock price (${blackboard.currency}, near ${spot}).
-2. For BULLISH breakouts: \`candidateStopLoss\` below entry (~0.8% - 2.0% risk), ascending continuation targets (+1.2% to +3.5%, NEVER capped at nearby intraday resistance).
-3. For BEARISH breakdowns: \`candidateStopLoss\` above entry (~0.8% - 2.0% risk), descending continuation targets (-1.2% to -3.5%, NEVER capped at nearby intraday support).
-4. Cite exact ground-truth \`rsi14\` and \`vwap\` in \`citedIndicators\`.
+2. For BULLISH breakouts: MIS risk ~0.8%-2.0%; CNC BTST/3-Day swing risk strictly 1.5%-2.0%, ascending continuation targets (+1.2% to +3.5% intraday or +2.5% to +6.0% CNC swing, NEVER capped at nearby intraday resistance).
+3. For BEARISH breakdowns (MIS/MARGIN only): \`candidateStopLoss\` above entry (~0.8% - 2.0% risk), descending continuation targets (-1.2% to -3.5%, NEVER capped at nearby intraday support).
+4. ENTRY-STRUCTURE ALIGNMENT: NEVER recommend BUY_EQUITY when 15m resistance is < 0.35% overhead without a confirmed 15m breakout close or when overextended at Day-0 high (dayRangePosition >= 0.90 & vwapExtensionAtr >= 1.8). NEVER recommend SELL_EQUITY when 15m support is < 0.35% underneath or overextended at Day-0 low (dayRangePosition <= 0.10 & vwapExtensionAtr <= -1.8).
+5. CNC BTST / 3-DAY SWING MODE (NSE CNC ONLY): Only trigger BUY_EQUITY in 14:15-15:15 IST closing strength (dayRangePosition >= 0.75 above VWAP); never recommend SELL_EQUITY in CNC.
+6. Cite exact ground-truth \`rsi14\`, \`vwap\`, and \`inspectEquitySwingsAndVwap.entryAlignment\` in \`citedIndicators\`.
 5. CRITICAL: Respond with valid RFC 8259 JSON only matching EquityStructureReport:
 {
   "bias": "BULLISH" | "BEARISH" | "NEUTRAL",

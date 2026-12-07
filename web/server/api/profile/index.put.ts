@@ -33,6 +33,7 @@ export default defineEventHandler(async (event) => {
     maxActivePositions,
     maxIndexPositions,
     maxDailyTrades,
+    maxDailyLoss,
     enablePullbackEntry,
     enableUsMarket,
     alpacaTradingMode,
@@ -76,6 +77,7 @@ export default defineEventHandler(async (event) => {
     if (maxActivePositions !== undefined) profileUpdates.maxActivePositions = Number(maxActivePositions)
     if (maxIndexPositions !== undefined) profileUpdates.maxIndexPositions = Number(maxIndexPositions)
     if (maxDailyTrades !== undefined) profileUpdates.maxDailyTrades = Number(maxDailyTrades)
+    if (maxDailyLoss !== undefined) profileUpdates.maxDailyLoss = serializeOptNumber(maxDailyLoss)
     if (enablePullbackEntry !== undefined) profileUpdates.enablePullbackEntry = Boolean(enablePullbackEntry)
     if (enableUsMarket !== undefined) profileUpdates.enableUsMarket = Boolean(enableUsMarket)
     if (alpacaTradingMode !== undefined) {
@@ -113,6 +115,7 @@ export default defineEventHandler(async (event) => {
           maxActivePositions: profileUpdates.maxActivePositions,
           maxIndexPositions: profileUpdates.maxIndexPositions,
           maxDailyTrades: profileUpdates.maxDailyTrades,
+          maxDailyLoss: profileUpdates.maxDailyLoss,
           indexOptionsCapital: profileUpdates.indexOptionsCapital,
           equityCapital: profileUpdates.equityCapital,
           stockOptionsCapital: profileUpdates.stockOptionsCapital,
@@ -165,11 +168,7 @@ export default defineEventHandler(async (event) => {
 
     // Upsert or remove logic for Alpaca broker credentials
     if (removeAlpaca) {
-      await db
-        .deleteFrom('brokerAccounts')
-        .where('userId', '=', userId)
-        .where('brokerName', '=', 'alpaca')
-        .execute()
+      await db.deleteFrom('brokerAccounts').where('userId', '=', userId).where('brokerName', '=', 'alpaca').execute()
     } else if (alpacaApiKey && alpacaApiKey.trim().length > 0) {
       const existingAlpaca = await db
         .selectFrom('brokerAccounts')

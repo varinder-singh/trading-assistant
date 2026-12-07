@@ -4,6 +4,11 @@ import { MarketRegistry } from '../../../markets/registry.js'
 import type { IMarketSession, MarketId } from '../../../markets/types.js'
 import { PeerCredenceRegistry } from '../core/contracts.js'
 import { downsampleNumbers, toTimeframeSlice } from '../core/mediator.js'
+import {
+  auditEntryStructureProximity,
+  isTrappedAboveSupport,
+  isTrappedUnderResistance,
+} from '../core/structure-entry-audit.js'
 import type { AgentMessage, CitedIndicatorMap, ConflictMatrix } from '../core/types.js'
 import {
   DEFAULT_STOCK_OPTIONS_POLICY,
@@ -428,12 +433,23 @@ export class StockOptionsBlackboardScoper {
   private extractDirectionalMetrics(input: RawRecord, marketId: MarketId) {
     const tf15m = asRecord(input.tf15m)
     const tf5m = asRecord(input.tf5m)
+    const micro = asRecord(input.microstructure)
     const bench = this.extractBenchmarkObject(input, marketId)
+    const structureAudit = auditEntryStructureProximity({
+      price: Number(tf15m.price ?? 0),
+      support: Number(tf15m.support ?? 0),
+      resistance: Number(tf15m.resistance ?? 0),
+      vwap: Number(tf15m.vwap ?? 0),
+      atr14: Number(tf15m.atr14 ?? 0),
+      dayHigh: Number(micro.dayHigh ?? input.dayHigh ?? 0),
+      dayLow: Number(micro.dayLow ?? input.dayLow ?? 0),
+    })
     return {
       rsi15m: Number(tf15m.rsi ?? tf15m.rsi14 ?? 50),
       rsi5m: Number(tf5m.rsi ?? tf5m.rsi14 ?? 50),
       benchmarkSymbol: bench?.symbol ?? (marketId === 'US_EQUITIES' ? 'SPY' : 'NIFTY'),
       benchmarkTrend: (bench?.trend15m ?? '').toUpperCase(),
+      structureAudit,
     }
   }
 
@@ -442,6 +458,8 @@ export class StockOptionsBlackboardScoper {
     const benchmarkBlocksPut = metrics.benchmarkTrend.includes('BULL')
     const rsiBlocksCall = metrics.rsi15m > this.policy.maxRsi15mForCall || metrics.rsi5m > this.policy.maxRsi5mForCall
     const rsiBlocksPut = metrics.rsi15m < this.policy.minRsi15mForPut || metrics.rsi5m < this.policy.minRsi5mForPut
+    const resistanceTrapBlocksCall = isTrappedUnderResistance(metrics.structureAudit)
+    const supportTrapBlocksPut = isTrappedAboveSupport(metrics.structureAudit)
 
     const callBlocks = [
       ...(benchmarkBlocksCall
@@ -452,6 +470,11 @@ export class StockOptionsBlackboardScoper {
       ...(rsiBlocksCall
         ? [
             `Exhaustion guard: 15m RSI (${metrics.rsi15m.toFixed(1)}) / 5m RSI (${metrics.rsi5m.toFixed(1)}) overextended for Calls.`,
+          ]
+        : []),
+      ...(resistanceTrapBlocksCall
+        ? [
+            `Structure trap guard: spot is pinned inside <0.25% overhead resistance or overextended at Day-0 high for Calls.`,
           ]
         : []),
     ]
@@ -466,6 +489,9 @@ export class StockOptionsBlackboardScoper {
         ? [
             `Exhaustion guard: 15m RSI (${metrics.rsi15m.toFixed(1)}) / 5m RSI (${metrics.rsi5m.toFixed(1)}) exhausted for Puts.`,
           ]
+        : []),
+      ...(supportTrapBlocksPut
+        ? [`Structure trap guard: spot is pinned inside <0.25% intraday support or overextended at Day-0 low for Puts.`]
         : []),
     ]
 

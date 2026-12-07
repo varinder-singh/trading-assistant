@@ -284,7 +284,7 @@ describe('Phase 2: Market-Agnostic Cash Equity MAS (NSE & US Alpaca)', () => {
   it('enforces SEBI CNC overnight short ban while permitting & sanitizing MIS SELL_EQUITY', async () => {
     const scoper = new CashEquityBlackboardScoper()
 
-    const cncInput = createSampleEquityInput({ holdingMode: 'CNC' })
+    const cncInput = createSampleEquityInput({ holdingMode: 'CNC', time: '14:45:00' })
     const cncGates = scoper.computePreFlightGates(cncInput)
     expect(cncGates.allowedActions).toContain('BUY_EQUITY')
     expect(cncGates.allowedActions).not.toContain('SELL_EQUITY')

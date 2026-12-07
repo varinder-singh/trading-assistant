@@ -1,5 +1,6 @@
 import type { AISuccessResponse, LLMToolDefinition } from '../../types.js'
 import { evaluateSessionHorizon } from '../core/mediator.js'
+import { auditEntryStructureProximity } from '../core/structure-entry-audit.js'
 import type { StockOptionsVerifier } from './blackboard.js'
 import {
   DEFAULT_STOCK_OPTIONS_POLICY,
@@ -257,6 +258,15 @@ export class StockOptionsToolRegistry {
             s.microstructure.atp > 0
               ? Number((((price - s.microstructure.atp) / s.microstructure.atp) * 100).toFixed(2))
               : 0
+          const entryAlignment = auditEntryStructureProximity({
+            price,
+            support: s.tf15m.support,
+            resistance: s.tf15m.resistance,
+            vwap: s.tf15m.vwap,
+            atr14: s.tf15m.atr14,
+            dayHigh: s.microstructure.dayHigh ?? 0,
+            dayLow: s.microstructure.dayLow ?? 0,
+          })
           return {
             symbol: s.symbol,
             currency: s.currency,
@@ -266,6 +276,7 @@ export class StockOptionsToolRegistry {
             vwap15m: s.tf15m.vwap,
             rsi15m: s.tf15m.rsi14,
             rsi5m: s.tf5m.rsi14,
+            entryAlignment,
             dailyLevels: s.dailyContext,
             recentSwings: blackboard.rawSwingPoints15m.slice(-Math.min(10, Math.round(limit))),
           }

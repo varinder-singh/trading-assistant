@@ -25,6 +25,7 @@ export class UserRepository {
         'maxActivePositions',
         'maxIndexPositions',
         'maxDailyTrades',
+        'maxDailyLoss',
         'enablePullbackEntry',
         'enableUsMarket',
         'alpacaTradingMode',
@@ -167,6 +168,7 @@ export class UserRepository {
       maxActivePositions?: number
       maxIndexPositions?: number
       maxDailyTrades?: number
+      maxDailyLoss?: number | null
       enablePullbackEntry?: boolean
       enableUsMarket?: boolean
       alpacaTradingMode?: string
@@ -203,6 +205,7 @@ export class UserRepository {
         ...(preferences.maxActivePositions !== undefined ? { maxActivePositions: preferences.maxActivePositions } : {}),
         ...(preferences.maxIndexPositions !== undefined ? { maxIndexPositions: preferences.maxIndexPositions } : {}),
         ...(preferences.maxDailyTrades !== undefined ? { maxDailyTrades: preferences.maxDailyTrades } : {}),
+        ...(preferences.maxDailyLoss !== undefined ? { maxDailyLoss: serializeOptNum(preferences.maxDailyLoss) } : {}),
         ...(preferences.enablePullbackEntry !== undefined
           ? { enablePullbackEntry: preferences.enablePullbackEntry }
           : {}),

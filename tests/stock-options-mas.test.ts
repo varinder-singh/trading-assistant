@@ -986,7 +986,7 @@ describe('Phase 3: Isolated Stock F&O Options MAS & Pre-Routing', () => {
         price: 390.85,
         vwap: 391.89,
         rsi: 40.6,
-        support: 390.1,
+        support: 389.7,
         resistance: 397.3,
         atr14: 0.6,
       },
@@ -1013,7 +1013,7 @@ describe('Phase 3: Isolated Stock F&O Options MAS & Pre-Routing', () => {
     const verifyTool = judgeTools.find((t) => t.name === 'verifyFinalStockOptionTradePlan')!
     expect(verifyTool.parameters.required).toContain('strike')
 
-    // Simulate LLM breakdown putting firstTarget = nearby intraday support (390.1) & omitting strike -> 0.35 R:R
+    // Simulate LLM breakdown putting firstTarget = nearby intraday support (389.7, 0.29% away) & omitting strike -> 0.53 R:R
     const repairableRes = (await verifyTool.execute({
       decision: 'BUY',
       optionAction: 'BUY_PE',
@@ -1021,7 +1021,7 @@ describe('Phase 3: Isolated Stock F&O Options MAS & Pre-Routing', () => {
       confidence: 80,
       entry: 390.85,
       stopLoss: 393.0, // 2.15 pts SL (~0.55%)
-      firstTarget: 390.1, // 0.75 pts -> 0.35 R:R
+      firstTarget: 389.7, // 1.15 pts -> 0.53 R:R
     })) as {
       valid: boolean
       isHardRiskVeto: boolean
@@ -1038,7 +1038,7 @@ describe('Phase 3: Isolated Stock F&O Options MAS & Pre-Routing', () => {
     expect(repairableRes.resolvedStrike).toBe(390)
     expect(repairableRes.suggestedGeometry).toBeDefined()
     expect(repairableRes.suggestedGeometry?.targetRiskRewardRatio).toBeGreaterThanOrEqual(1.5)
-    expect(repairableRes.suggestedGeometry?.suggestedTargets[0]).toBeLessThan(390.1)
+    expect(repairableRes.suggestedGeometry?.suggestedTargets[0]).toBeLessThan(389.7)
 
     // Gate 1 hard veto (confidence < 75) MUST NOT attach suggestedGeometry
     const hardVetoRes = (await verifyTool.execute({

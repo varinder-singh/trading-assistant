@@ -22,6 +22,7 @@ export interface ProfilesTable {
   maxActivePositions?: number | null
   maxIndexPositions?: number | null
   maxDailyTrades?: number | null
+  maxDailyLoss?: string | number | null
   enablePullbackEntry?: boolean | null
   enableUsMarket?: boolean | null
   alpacaTradingMode?: 'PAPER' | 'LIVE' | string | null

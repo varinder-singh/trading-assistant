@@ -1109,7 +1109,7 @@ export class UserSession extends EventEmitter {
       trend15m: telemetry?.context?.tf15m?.trend,
       aiStrike: decision.strike || undefined,
       aiStopLoss: Number((entryPrice * (1 - optionRiskPct)).toFixed(2)),
-      aiTarget: Number((entryPrice * 1.35).toFixed(2)),
+      aiTarget: Number((entryPrice * (1 + Number(process.env.STOCK_OPTION_TARGET_PCT || 0.15))).toFixed(2)),
     }
 
     const pullback = shouldQueueStockOptionPullback({

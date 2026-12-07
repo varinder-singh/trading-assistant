@@ -100,6 +100,11 @@ export interface ProfitRatchetRule {
   readonly lockPeakGainRatio: number
 }
 
+export interface IstBlockedWindow {
+  readonly startMinuteOfDay: number
+  readonly endMinuteOfDay: number
+}
+
 export interface StrategyVariantConfig {
   readonly id: string
   readonly name: string
@@ -113,15 +118,19 @@ export interface StrategyVariantConfig {
   readonly maxRsiForCall: number
   readonly requireBenchmarkAlignment: boolean
   readonly minBenchmarkMovePct: number
+  readonly blockEntryWindowsIst?: readonly IstBlockedWindow[] | undefined
+  readonly dailyMaxLossLimit?: number | null | undefined
 }
 
 export interface StrategyTradeSimulation {
   readonly tradeId: string
+  readonly tradingDate: string
   readonly symbol: string
   readonly taken: boolean
   readonly usedFallbackCandles: boolean
   readonly skipReason: string | null
   readonly simulatedExitPrice: number
+  readonly simulatedExitTimeMs: number
   readonly simulatedExitReason: string
   readonly simulatedPnl: number
   readonly simulatedPnlPct: number

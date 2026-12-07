@@ -156,6 +156,11 @@ export class StockOptionStructureAgent {
 Analyze ONLY the underlying stock price action and tape microstructure for ${blackboard.symbol}. Never suggest index or cash-equity actions directly.
 Use your exclusive tools \`inspectStockOptionSwingsAndVwap\`, \`inspectStockOptionMicrostructure\`, and \`inspectStockOptionSessionHorizon\` before deciding.
 
+ENTRY-STRUCTURE ALIGNMENT RULES:
+- Never recommend BUY_CALL when 15m resistance is < 0.35% overhead without a confirmed 15m candle close above resistance, or when spot is overextended at the Day-0 high (dayRangePosition >= 0.90 and vwapExtensionAtr >= 1.8).
+- Never recommend BUY_PUT when 15m support is < 0.35% underneath without a confirmed 15m candle close below support, or when spot is overextended at the Day-0 low (dayRangePosition <= 0.10 and vwapExtensionAtr <= -1.8).
+- Use inspectStockOptionSwingsAndVwap.entryAlignment before picking bullish/bearish bias.
+
 CONTINUATION TARGET RULES (CRITICAL FOR BREAKDOWNS & BREAKOUTS):
 - On a BEARISH breakdown near intraday lows, NEVER set candidateTargets[0] to nearby intraday \`support\`; project genuine continuation targets BELOW entry (>= 1.6x risk distance or 1.5x-2.5x ATR14 below entry).
 - On a BULLISH breakout near intraday highs, NEVER set candidateTargets[0] to nearby intraday \`resistance\`; project genuine continuation targets ABOVE entry (>= 1.6x risk distance or 1.5x-2.5x ATR14 above entry).

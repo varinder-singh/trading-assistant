@@ -78,3 +78,19 @@ export function resolveIstDayUtcBounds(tradingDate: string): { fromIso: string; 
 export function parseIstTimestampMs(tradingDate: string, clockTime: string): number {
   return new Date(`${tradingDate}T${clockTime}+05:30`).getTime()
 }
+
+/**
+ * Resolves the minute of day (0..1439) in Asia/Kolkata timezone for a given epoch timestamp.
+ */
+export function resolveIstMinuteOfDay(epochMs: number): number {
+  const clock = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(new Date(epochMs))
+  const [hourStr, minuteStr] = clock.split(':')
+  const hour = Number(hourStr ?? 0) % 24
+  const minute = Number(minuteStr ?? 0)
+  return hour * 60 + minute
+}

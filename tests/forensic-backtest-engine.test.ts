@@ -9,6 +9,7 @@ import {
 } from '../src/backtest/math.js'
 import { TradeForensicReplayEngine } from '../src/backtest/forensic-replay-engine.js'
 import { ForensicPipelineService } from '../src/backtest/forensic-cli-service.js'
+import { getVariantsForAssetClass } from '../src/backtest/asset-class-profiles.js'
 import { DEFAULT_STRATEGY_VARIANTS, StrategyBacktestRunner } from '../src/backtest/strategy-backtest-runner.js'
 import { StrategyDeviationCalibrator } from '../src/backtest/strategy-deviation-calibrator.js'
 import { ZerodhaCandleHarvester } from '../src/backtest/zerodha-candle-harvester.js'
@@ -534,5 +535,81 @@ describe('Short Cash Equity & 3-Asset-Class Segregation', () => {
     expect(stkCls.expiredFallbackCount).toBe(1)
     expect(eqCls.calibration.suggestedRatchetArmingPct).toBe(0.005)
     expect(eqCls.calibration.suggestedStagnationMins).toBe(90)
+  })
+
+  it('filters 11:00-13:00 IST midday chop entries cleanly while keeping morning and afternoon setups', () => {
+    const morning = makeArchivedTrade({
+      id: 'morn-1',
+      openedAtMs: parseIstTimestampMs(DATE, '10:15:00'),
+      closedAtMs: parseIstTimestampMs(DATE, '10:30:00'),
+      realizedPnl: 500,
+    })
+    const midday = makeArchivedTrade({
+      id: 'mid-1',
+      openedAtMs: parseIstTimestampMs(DATE, '11:30:00'),
+      closedAtMs: parseIstTimestampMs(DATE, '11:55:00'),
+      realizedPnl: -1500,
+    })
+    const afternoon = makeArchivedTrade({
+      id: 'aft-1',
+      openedAtMs: parseIstTimestampMs(DATE, '13:15:00'),
+      closedAtMs: parseIstTimestampMs(DATE, '13:40:00'),
+      realizedPnl: 700,
+    })
+
+    const runner = new StrategyBacktestRunner()
+    const summaries = runner.evaluateVariants(
+      [morning, midday, afternoon],
+      [],
+      getVariantsForAssetClass('STOCK_OPTION')
+    )
+    const chop = summaries.find((s) => s.variantId === 'MIDDAY_CHOP_FILTER')!
+
+    expect(chop.tradesTaken).toBe(2)
+    expect(chop.skippedCount).toBe(1)
+    expect(chop.netPnl).toBe(1200)
+    expect(chop.pnlDeltaVsBaseline).toBe(1500)
+  })
+
+  it('applies DAILY_LOSS_CAP_3K chronologically without lookahead and resets next trading day', () => {
+    const lossFirst = makeArchivedTrade({
+      id: 'd1-loss',
+      openedAtMs: parseIstTimestampMs(DATE, '09:30:00'),
+      closedAtMs: parseIstTimestampMs(DATE, '10:15:00'),
+      realizedPnl: -3500,
+    })
+    const concurrentBeforeClose = makeArchivedTrade({
+      id: 'd1-conc',
+      openedAtMs: parseIstTimestampMs(DATE, '10:00:00'),
+      closedAtMs: parseIstTimestampMs(DATE, '10:25:00'),
+      realizedPnl: 400,
+    })
+    const postCapBlocked = makeArchivedTrade({
+      id: 'd1-blocked',
+      openedAtMs: parseIstTimestampMs(DATE, '10:20:00'),
+      closedAtMs: parseIstTimestampMs(DATE, '10:45:00'),
+      realizedPnl: -2000,
+    })
+    const nextDayDate = '2026-12-05'
+    const nextDayWin = makeArchivedTrade({
+      id: 'd2-win',
+      tradingDate: nextDayDate,
+      openedAtMs: parseIstTimestampMs(nextDayDate, '09:30:00'),
+      closedAtMs: parseIstTimestampMs(nextDayDate, '09:50:00'),
+      realizedPnl: 1100,
+    })
+
+    const runner = new StrategyBacktestRunner()
+    const summaries = runner.evaluateVariants(
+      [postCapBlocked, nextDayWin, lossFirst, concurrentBeforeClose],
+      [],
+      getVariantsForAssetClass('STOCK_OPTION')
+    )
+    const lossCap = summaries.find((s) => s.variantId === 'DAILY_LOSS_CAP_3K')!
+
+    expect(lossCap.tradesTaken).toBe(3)
+    expect(lossCap.skippedCount).toBe(1)
+    expect(lossCap.netPnl).toBe(-2000)
+    expect(lossCap.pnlDeltaVsBaseline).toBe(2000)
   })
 })

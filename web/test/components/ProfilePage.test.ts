@@ -38,7 +38,6 @@ describe('ProfilePage.vue', () => {
       }
       return { data: ref([]), error: ref(null) }
     })
-
     ;(globalThis as any).$fetch = vi.fn(async (url: string, opts?: any) => {
       if (url === '/api/profile') {
         if (opts?.method === 'PUT') {
@@ -275,5 +274,45 @@ describe('ProfilePage.vue', () => {
       stockOptionsCapital: 40000,
       stockOptionsRiskPerTrade: null,
     })
+  })
+
+  it('loads, saves, and clears the profile-configured Daily Loss Kill-Switch (maxDailyLoss)', async () => {
+    const baseFetch = (globalThis as any).$fetch
+    ;(globalThis as any).$fetch = vi.fn(async (url: string, opts?: any) => {
+      if (url === '/api/profile' && !opts?.method) {
+        return {
+          ...(await baseFetch(url, opts)),
+          maxDailyLoss: 4500,
+        }
+      }
+      return baseFetch(url, opts)
+    })
+
+    const wrapper = mount(ProfilePage, {
+      global: {
+        stubs: {
+          NuxtLink: { template: '<a><slot /></a>' },
+        },
+      },
+    })
+    await flushPromises()
+
+    const lossInput = wrapper.find('[data-test="max-daily-loss-input"]')
+    expect(lossInput.exists()).toBe(true)
+    expect((lossInput.element as HTMLInputElement).value).toBe('4500')
+
+    await lossInput.setValue('3000')
+    await wrapper.find('form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(mockPutPayloads).toHaveLength(1)
+    expect(mockPutPayloads[0]).toMatchObject({ maxDailyLoss: 3000 })
+
+    await lossInput.setValue('')
+    await wrapper.find('form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(mockPutPayloads).toHaveLength(2)
+    expect(mockPutPayloads[1]).toMatchObject({ maxDailyLoss: null })
   })
 })

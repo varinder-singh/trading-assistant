@@ -3,7 +3,18 @@ import {
   PEAK_PROFIT_RATCHET_TIERS,
   STOCK_OPTION_PROFIT_RATCHET_TIERS,
 } from '../execution/expiry-risk-profile.js'
-import type { ArchivedTradeRecord, BacktestAssetClass, ProfitRatchetRule, StrategyVariantConfig } from './types.js'
+import type {
+  ArchivedTradeRecord,
+  BacktestAssetClass,
+  IstBlockedWindow,
+  ProfitRatchetRule,
+  StrategyVariantConfig,
+} from './types.js'
+
+export const MIDDAY_CHOP_WINDOWS_IST: readonly IstBlockedWindow[] = [
+  { startMinuteOfDay: 11 * 60, endMinuteOfDay: 13 * 60 },
+]
+export const DEFAULT_DAILY_MAX_LOSS_LIMIT = 3000
 
 export interface AssetClassProfile {
   readonly assetClass: BacktestAssetClass
@@ -246,5 +257,44 @@ export function getVariantsForAssetClass(assetClass: BacktestAssetClass): Strate
     minBenchmarkMovePct: 0.2,
   }
 
-  return [...base, ...extra, combined]
+  return [...base, ...extra, combined, ...buildRiskGuardVariants(p)]
+}
+
+function buildRiskGuardVariants(p: AssetClassProfile): StrategyVariantConfig[] {
+  const baseConfig = {
+    ratchetTiers: p.baselineRatchetTiers,
+    hardStopLossPct: p.defaultHardStopLossPct,
+    stagnationCutoffMins: p.baselineStagnationMins,
+    stagnationMinGainPct: p.stagnationMinGainPct,
+    useUnderlyingInvalidation: false,
+    minRsiForPut: 25,
+    maxRsiForCall: 75,
+    requireBenchmarkAlignment: false,
+    minBenchmarkMovePct: 0.2,
+  }
+
+  return [
+    {
+      ...baseConfig,
+      id: 'MIDDAY_CHOP_FILTER',
+      name: 'Midday Chop Filter (11:00–13:00 IST)',
+      description: `${p.label} baseline blocking new entries during 11:00–13:00 IST chop`,
+      blockEntryWindowsIst: MIDDAY_CHOP_WINDOWS_IST,
+    },
+    {
+      ...baseConfig,
+      id: 'DAILY_LOSS_CAP_3K',
+      name: 'Daily Loss Kill-Switch (-₹3,000)',
+      description: `${p.label} baseline stopping new entries once daily realized P&L <= -₹3,000`,
+      dailyMaxLossLimit: DEFAULT_DAILY_MAX_LOSS_LIMIT,
+    },
+    {
+      ...baseConfig,
+      id: 'MIDDAY_PLUS_LOSS_CAP',
+      name: 'Midday Chop + -₹3K Loss Kill-Switch',
+      description: `${p.label} baseline blocking 11:00–13:00 IST entries and capping daily realized loss at -₹3,000`,
+      blockEntryWindowsIst: MIDDAY_CHOP_WINDOWS_IST,
+      dailyMaxLossLimit: DEFAULT_DAILY_MAX_LOSS_LIMIT,
+    },
+  ]
 }
