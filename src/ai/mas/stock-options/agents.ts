@@ -991,7 +991,7 @@ RULES:
 ## MARKET CONTEXT & PERMISSIONS
 Symbol: ${blackboard.symbol} | Market: ${blackboard.marketId} | Spot: ${blackboard.structureSlice.tf15m.price} | ATM: ${blackboard.chainSlice.atmStrike}
 Per-Direction Permissions: BUY_CE=${blackboard.preFlightGates.callGate.permitted ? 'PERMITTED' : `BLOCKED (${blackboard.preFlightGates.callGate.reason})`}, BUY_PE=${blackboard.preFlightGates.putGate.permitted ? 'PERMITTED' : `BLOCKED (${blackboard.preFlightGates.putGate.reason})`}
-Synthesize from the full dialogue below — do not reject a PERMITTED BUY_PE setup merely because BUY_CE is blocked (or vice versa).
+ONLY approve BUY_PE when Structure Specialist confirms a genuine bearish breakdown — NEVER flip a bullish uptrend into a counter-trend BUY_PE merely because BUY_CE was blocked by RSI exhaustion or overhead resistance (output NO_TRADE instead). Apply the symmetric rule for BUY_CE.
 
 ## MULTI-AGENT DIALOGUE SUMMARIES
 ${JSON.stringify(

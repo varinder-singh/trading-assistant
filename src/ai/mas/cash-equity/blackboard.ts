@@ -336,6 +336,7 @@ export class CashEquityBlackboardScoper {
       shortable,
       price,
       vwap,
+      trend15m: String(tf15m.trend ?? '').toUpperCase(),
       structureAudit,
       sessionMinuteIst,
       rsi15m: Number(tf15m.rsi ?? tf15m.rsi14 ?? 50),
@@ -356,6 +357,21 @@ export class CashEquityBlackboardScoper {
       metrics.rsi15m < this.policy.minRsi15mForShort || metrics.rsi5m < this.policy.minRsi5mForShort
     const resistanceTrapBlocksLong = isTrappedUnderResistance(metrics.structureAudit)
     const supportTrapBlocksShort = isTrappedAboveSupport(metrics.structureAudit)
+
+    const isStockBullishAboveVwap =
+      (metrics.trend15m.includes('BULL') || metrics.trend15m.includes('UP')) &&
+      (metrics.vwap <= 0 || metrics.price >= metrics.vwap)
+    const isStockBearishBelowVwap =
+      (metrics.trend15m.includes('BEAR') || metrics.trend15m.includes('DOWN')) &&
+      (metrics.vwap <= 0 || metrics.price <= metrics.vwap)
+    const counterTrendShortBlocked =
+      isStockBullishAboveVwap &&
+      !benchmarkBlocksLong &&
+      (rsiBlocksLong || resistanceTrapBlocksLong || metrics.rsi15m >= 70)
+    const counterTrendLongBlocked =
+      isStockBearishBelowVwap &&
+      !benchmarkBlocksShort &&
+      (rsiBlocksShort || supportTrapBlocksShort || metrics.rsi15m <= 30)
 
     const isNseCnc = metrics.marketId === 'NSE' && metrics.holdingMode === 'CNC'
     const btstWindowBlocked =
@@ -389,6 +405,11 @@ export class CashEquityBlackboardScoper {
             `Structure trap guard: spot is pinned inside <0.25% overhead resistance or overextended at Day-0 high for longs.`,
           ]
         : []),
+      ...(counterTrendLongBlocked
+        ? [
+            `Counter-trend flip guard: stock 15m trend is bearish below VWAP with exhausted/support-blocked shorts; fading with BUY_EQUITY is blocked — abstain instead.`,
+          ]
+        : []),
       ...(btstWindowBlocked ? [`BTST CNC entries are restricted to the 14:15-15:15 IST closing-strength window.`] : []),
       ...(btstDayRangeBlocked
         ? [
@@ -414,6 +435,11 @@ export class CashEquityBlackboardScoper {
       ...(supportTrapBlocksShort
         ? [
             `Structure trap guard: spot is pinned inside <0.25% intraday support or overextended at Day-0 low for shorts.`,
+          ]
+        : []),
+      ...(counterTrendShortBlocked
+        ? [
+            `Counter-trend flip guard: stock 15m trend is bullish above VWAP with overextended/resistance-blocked longs; fading with SELL_EQUITY is blocked — abstain instead.`,
           ]
         : []),
       ...(cncShortBlocked ? ['SEBI prohibits overnight shorting of cash equities in CNC holding mode.'] : []),

@@ -22,13 +22,20 @@ export interface IndexSuggestedTradeGeometry {
  * verifyFinalIndexTradePlan rejects solely on Gate 2 geometry/R:R math so the Judge
  * can repair an aligned setup cleanly instead of defaulting to NO_TRADE.
  */
+export function resolveBlackboardSpot(blackboard: IndexOptionsBlackboard): number {
+  const liveSpot = blackboard.structureSlice.liveTrigger?.lastPrice
+  if (liveSpot && liveSpot > 0) return liveSpot
+  if (blackboard.optionsSlice.spotPrice > 0) return blackboard.optionsSlice.spotPrice
+  return blackboard.structureSlice.tf15m.price
+}
+
 export function computeSuggestedIndexLevels(
   blackboard: IndexOptionsBlackboard,
   optionAction: 'BUY_CE' | 'BUY_PE',
   rawEntry: number,
   rawStopLoss: number
 ): IndexSuggestedTradeGeometry {
-  const spot = blackboard.structureSlice.tf15m.price
+  const spot = resolveBlackboardSpot(blackboard)
   const entry = rawEntry > 0 && !Number.isNaN(rawEntry) ? rawEntry : spot
   const isPut = optionAction === 'BUY_PE'
   const bounds =
@@ -512,10 +519,17 @@ export class IndexOptionsToolRegistry {
         },
         execute: (args) => {
           const validator = new IndexOptionsMathValidator(blackboard.policy)
+          const rawSetup = blackboard.structureEnvelope?.handoff.claim.setup
+          const effectiveSetup =
+            rawSetup && rawSetup !== 'NONE'
+              ? rawSetup
+              : blackboard.structureSlice.liveTrigger
+                ? 'TRUE_BREAKOUT'
+                : 'TRUE_BREAKOUT'
           const candidate: AISuccessResponse = {
             decision: 'BUY',
             optionAction: (String(args.optionAction) === 'BUY_PE' ? 'BUY_PE' : 'BUY_CE') as AIOptionAction,
-            setup: blackboard.structureEnvelope?.handoff.claim.setup ?? 'TRUE_BREAKOUT',
+            setup: effectiveSetup,
             macroTrend: 'SIDEWAYS',
             instrument: 'OPTIONS',
             strike: blackboard.optionsSlice.atmStrike,
@@ -526,13 +540,17 @@ export class IndexOptionsToolRegistry {
             confidence: 80,
             reason: 'Critic pre-mortem verification check',
           }
-          return validator.validateCandidatePlan(
+          const validation = validator.validateCandidatePlan(
             candidate,
-            blackboard.structureSlice.tf15m.price,
+            resolveBlackboardSpot(blackboard),
             blackboard.activeAgent,
             blackboard.structureSlice.mode,
             blackboard.preFlightGates
           )
+          return {
+            ...validation,
+            isRepairableGeometryOnly: !validation.valid && !validation.isHardRiskVeto,
+          }
         },
       },
     ]
@@ -632,7 +650,7 @@ export class IndexOptionsToolRegistry {
           }
           const validation = validator.validateCandidatePlan(
             candidate,
-            blackboard.structureSlice.tf15m.price,
+            resolveBlackboardSpot(blackboard),
             blackboard.activeAgent,
             blackboard.structureSlice.mode,
             blackboard.preFlightGates,

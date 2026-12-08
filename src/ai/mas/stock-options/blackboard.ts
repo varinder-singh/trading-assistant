@@ -445,6 +445,9 @@ export class StockOptionsBlackboardScoper {
       dayLow: Number(micro.dayLow ?? input.dayLow ?? 0),
     })
     return {
+      price: Number(tf15m.price ?? 0),
+      vwap: Number(tf15m.vwap ?? 0),
+      trend15m: String(tf15m.trend ?? '').toUpperCase(),
       rsi15m: Number(tf15m.rsi ?? tf15m.rsi14 ?? 50),
       rsi5m: Number(tf5m.rsi ?? tf5m.rsi14 ?? 50),
       benchmarkSymbol: bench?.symbol ?? (marketId === 'US_EQUITIES' ? 'SPY' : 'NIFTY'),
@@ -460,6 +463,19 @@ export class StockOptionsBlackboardScoper {
     const rsiBlocksPut = metrics.rsi15m < this.policy.minRsi15mForPut || metrics.rsi5m < this.policy.minRsi5mForPut
     const resistanceTrapBlocksCall = isTrappedUnderResistance(metrics.structureAudit)
     const supportTrapBlocksPut = isTrappedAboveSupport(metrics.structureAudit)
+
+    const isStockBullishAboveVwap =
+      (metrics.trend15m.includes('BULL') || metrics.trend15m.includes('UP')) &&
+      (metrics.vwap <= 0 || metrics.price >= metrics.vwap)
+    const isStockBearishBelowVwap =
+      (metrics.trend15m.includes('BEAR') || metrics.trend15m.includes('DOWN')) &&
+      (metrics.vwap <= 0 || metrics.price <= metrics.vwap)
+    const counterTrendPutBlocked =
+      isStockBullishAboveVwap &&
+      !benchmarkBlocksCall &&
+      (rsiBlocksCall || resistanceTrapBlocksCall || metrics.rsi15m >= 65)
+    const counterTrendCallBlocked =
+      isStockBearishBelowVwap && !benchmarkBlocksPut && (rsiBlocksPut || supportTrapBlocksPut || metrics.rsi15m <= 35)
 
     const callBlocks = [
       ...(benchmarkBlocksCall
@@ -477,6 +493,11 @@ export class StockOptionsBlackboardScoper {
             `Structure trap guard: spot is pinned inside <0.25% overhead resistance or overextended at Day-0 high for Calls.`,
           ]
         : []),
+      ...(counterTrendCallBlocked
+        ? [
+            `Counter-trend flip guard: stock 15m trend is bearish below VWAP with exhausted/support-blocked Puts; fading with BUY_CE is blocked — abstain instead.`,
+          ]
+        : []),
     ]
 
     const putBlocks = [
@@ -492,6 +513,11 @@ export class StockOptionsBlackboardScoper {
         : []),
       ...(supportTrapBlocksPut
         ? [`Structure trap guard: spot is pinned inside <0.25% intraday support or overextended at Day-0 low for Puts.`]
+        : []),
+      ...(counterTrendPutBlocked
+        ? [
+            `Counter-trend flip guard: stock 15m trend is bullish above VWAP with overextended/resistance-blocked longs; fading with BUY_PE is blocked — abstain instead.`,
+          ]
         : []),
     ]
 

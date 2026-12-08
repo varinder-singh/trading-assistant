@@ -503,12 +503,42 @@ export class PaperTrader extends EventEmitter {
     return minAllowedSl
   }
 
+  private applyEquityTrailingStopUpdate(pos: PaperPosition, newStopLoss: number, agentType: TradingAgentType): void {
+    const roundedSl = Number(newStopLoss.toFixed(2))
+    if (pos.side === 'SELL') {
+      if (roundedSl <= pos.currentPrice) return
+      if (pos.aiStopLoss !== undefined && roundedSl >= pos.aiStopLoss) return
+      pos.aiStopLoss = roundedSl
+      logger.info(`[Risk Manager] AI (${agentType} Agent) signaled UPDATE_SL for ${pos.symbol}. Short SL: ${roundedSl}`)
+      this.emit('notification', {
+        title: `🛡️ Trailing SL (${agentType})`,
+        message: `${pos.symbol}: SL moved to ${roundedSl}`,
+        type: 'info',
+      })
+      return
+    }
+    if (roundedSl >= pos.currentPrice) return
+    if (pos.aiStopLoss !== undefined && roundedSl <= pos.aiStopLoss) return
+    pos.aiStopLoss = roundedSl
+    logger.info(`[Risk Manager] AI (${agentType} Agent) signaled UPDATE_SL for ${pos.symbol}. Long SL: ${roundedSl}`)
+    this.emit('notification', {
+      title: `🛡️ Trailing SL (${agentType})`,
+      message: `${pos.symbol}: SL moved to ${roundedSl}`,
+      type: 'info',
+    })
+  }
+
   private applyTrailingStopUpdate(
     pos: PaperPosition,
     decision: { newIndexStopLoss: number; riskRewardRatio?: number | undefined },
     spotPrice: number,
     agentType: TradingAgentType
   ): void {
+    if (pos.assetClass === 'EQUITY') {
+      this.applyEquityTrailingStopUpdate(pos, decision.newIndexStopLoss, agentType)
+      return
+    }
+
     const { rawPremiumSl, optionRiskPoints, isIndexScale } = this.calculateTrailingStopLevels(
       pos,
       decision.newIndexStopLoss,
@@ -516,7 +546,10 @@ export class PaperTrader extends EventEmitter {
       agentType
     )
     const flooredSl = this.capStopLossAtSafetyFloor(pos, rawPremiumSl, agentType)
-    const newPremiumSl = Math.min(flooredSl, pos.currentPrice * 0.98)
+    const rawCandidateSl = Math.min(flooredSl, pos.currentPrice * 0.98)
+    const maxUnprofitableSl = Number((pos.avgEntryPrice * 0.92).toFixed(2))
+    const newPremiumSl =
+      pos.currentPrice < pos.avgEntryPrice * 1.05 ? Math.min(rawCandidateSl, maxUnprofitableSl) : rawCandidateSl
     pos.aiTarget = this.calculateTrailingTarget(pos, optionRiskPoints, decision.riskRewardRatio, agentType)
 
     if (isIndexScale) {

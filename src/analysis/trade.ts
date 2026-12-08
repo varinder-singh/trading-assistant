@@ -398,14 +398,7 @@ export class TradeAnalysisService {
 
     const agentType = await this.resolvePositionAgentType(openPosition, marketData, userId)
 
-    const decision = await this.llmService.manageIndexPositionWithMAS(
-      {
-        openPosition,
-        marketData,
-      },
-      agentType,
-      userId
-    )
+    const decision = await this.dispatchPositionGuardian(openPosition, marketData, agentType, userId)
 
     if (decision.decision === 'EXIT') {
       cooldownManager.setCooldown(symbol, 15)
@@ -416,6 +409,27 @@ export class TradeAnalysisService {
     )
 
     return { decision, marketData, agentType }
+  }
+
+  private async dispatchPositionGuardian(
+    openPosition: PaperPosition,
+    marketData: MarketContext,
+    agentType: TradingAgentType,
+    userId: string
+  ) {
+    if (openPosition.assetClass === 'EQUITY') {
+      const res = await this.llmService.manageCashEquityPositionWithMAS({ openPosition, marketData }, agentType, userId)
+      return { ...res, newIndexStopLoss: res.newStopLoss ?? null }
+    }
+    if (openPosition.assetClass === 'STOCK_OPTION') {
+      const res = await this.llmService.manageStockOptionPositionWithMAS(
+        { openPosition, marketData },
+        agentType,
+        userId
+      )
+      return { ...res, newIndexStopLoss: res.newStopLoss ?? null }
+    }
+    return this.llmService.manageIndexPositionWithMAS({ openPosition, marketData }, agentType, userId)
   }
 
   private async resolvePositionAgentType(

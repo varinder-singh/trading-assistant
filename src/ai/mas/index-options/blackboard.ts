@@ -107,9 +107,12 @@ export class IndexOptionsVerifier {
   ): string[] {
     if (!cited) return []
 
+    const rsiMismatch =
+      cited.rsi14 !== undefined &&
+      Math.min(Math.abs(cited.rsi14 - structure.tf15m.rsi14), Math.abs(cited.rsi14 - structure.tf5m.rsi14)) > 3.0
     const checks: (string | null)[] = [
-      cited.rsi14 !== undefined && Math.abs(cited.rsi14 - structure.tf15m.rsi14) > 3.0
-        ? `CITATION_MISMATCH: Cited rsi14 (${cited.rsi14}) differs from 15m ground truth (${structure.tf15m.rsi14})`
+      rsiMismatch
+        ? `CITATION_MISMATCH: Cited rsi14 (${cited.rsi14}) differs from 15m/5m ground truth (${structure.tf15m.rsi14} / ${structure.tf5m.rsi14})`
         : null,
       cited.vwap !== undefined && Math.abs(cited.vwap - structure.tf15m.vwap) > structure.tf15m.price * 0.005
         ? `CITATION_MISMATCH: Cited vwap (${cited.vwap}) differs from 15m ground truth (${structure.tf15m.vwap})`
@@ -152,11 +155,13 @@ export class IndexOptionsBlackboardScoper {
     const tf15m = asRecord(input.tf15m)
     const waveContext = asRecord(tf15m.waveContext)
     const isWave3 = waveContext.currentPhase === 'WAVE_3'
-    const effectiveActions = activeAgent === 'TREND' || isWave3 ? trendAllowedActions : scalperAllowedActions
+    const isBreakoutTrigger = this.isDirectionalBreakoutTrigger(input)
+    const effectiveActions =
+      activeAgent === 'TREND' || isWave3 || isBreakoutTrigger ? trendAllowedActions : scalperAllowedActions
 
     return Object.freeze({
       isBlocked: effectiveActions.length === 1 && effectiveActions[0] === 'NONE',
-      blockReasons: this.buildBlockReasons(metrics, perm),
+      blockReasons: this.buildBlockReasons(metrics, perm, isBreakoutTrigger ? 'BREAKOUT' : 'STANDARD'),
       allowedActions: effectiveActions,
       scalperAllowedActions,
       trendAllowedActions,
@@ -415,6 +420,13 @@ export class IndexOptionsBlackboardScoper {
     })
   }
 
+  private isDirectionalBreakoutTrigger(input: RawRecord): boolean {
+    const reason = String(asRecord(input.liveContext).reason ?? '').toLowerCase()
+    return ['broke resistance', 'broke support', 'price drift', 'candle displacement', 'break of 5m swing'].some(
+      (keyword) => reason.includes(keyword)
+    )
+  }
+
   private extractGateMetrics(input: RawRecord) {
     const tf15m = asRecord(input.tf15m)
     const tf5m = asRecord(input.tf5m)
@@ -468,7 +480,8 @@ export class IndexOptionsBlackboardScoper {
 
   private buildBlockReasons(
     metrics: ReturnType<typeof this.extractGateMetrics>,
-    perm: ReturnType<typeof this.evaluateGatePermissions>
+    perm: ReturnType<typeof this.evaluateGatePermissions>,
+    triggerMode: 'BREAKOUT' | 'STANDARD' = 'STANDARD'
   ): readonly string[] {
     return Object.freeze([
       ...(perm.gtiBlocksCe ? [`GTI composite (${metrics.gtiComposite.toFixed(2)}) severely opposes BUY_CE`] : []),
@@ -483,12 +496,12 @@ export class IndexOptionsBlackboardScoper {
             `Trend momentum oversold (5m RSI: ${metrics.rsi5m.toFixed(1)}${metrics.isWave5 ? ', Wave 5' : ''}) blocks BUY_PE until bounce to 5m EMA9/VWAP`,
           ]
         : []),
-      ...(!perm.scalperAllowsCe && perm.trendAllowsCe
+      ...(!perm.scalperAllowsCe && perm.trendAllowsCe && triggerMode !== 'BREAKOUT'
         ? [
             `15m VWAP Z-Score (${metrics.zScore15m.toFixed(2)}) > +2.0 blocks SCALPER BUY_CE (allowed only for TREND/Breakout)`,
           ]
         : []),
-      ...(!perm.scalperAllowsPe && perm.trendAllowsPe
+      ...(!perm.scalperAllowsPe && perm.trendAllowsPe && triggerMode !== 'BREAKOUT'
         ? [
             `15m VWAP Z-Score (${metrics.zScore15m.toFixed(2)}) < -2.0 blocks SCALPER BUY_PE (allowed only for TREND/Breakout)`,
           ]

@@ -882,7 +882,8 @@ Before emitting your final JSON, call your exclusive tool \`verifyFinalEquityTra
    - BUY_EQUITY: \`stopLoss < entry < targets[0] < targets[1]\`
    - SELL_EQUITY: \`stopLoss > entry > targets[0] > targets[1]\`
 5. If \`verifyFinalEquityTradePlan\` returns \`suggestedGeometry\` (meaning \`isHardRiskVeto === false\` and only R:R geometry failed due to a close support/resistance), project proper continuation targets (>= 1.5R) and re-verify before emitting JSON.
-4. Respond with valid RFC 8259 JSON only matching AISuccessResponse:
+6. COUNTER-TREND FLIP BAN: NEVER flip a blocked bullish setup into SELL_EQUITY (or a blocked bearish setup into BUY_EQUITY) unless Structure Specialist explicitly confirms a structural trend reversal; output NO_TRADE when the trend-aligned direction is blocked.
+7. Respond with valid RFC 8259 JSON only matching AISuccessResponse:
 {
   "decision": "BUY" | "SELL" | "NO_TRADE",
   "setup": "TRUE_BREAKOUT" | "INSTITUTIONAL_TRAP" | "TREND_CONTINUATION" | "NONE",

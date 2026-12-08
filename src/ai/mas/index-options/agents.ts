@@ -46,7 +46,11 @@ function formatWave5Instruction(wave5Target?: number): string {
 }
 
 export function resolveIndexSpotPrice(structureSlice?: IndexStructureSlice): number {
-  const spot = structureSlice?.tf15m?.price ?? structureSlice?.tf5m?.price ?? structureSlice?.tf1h?.price
+  const liveSpot =
+    structureSlice?.liveTrigger?.lastPrice && structureSlice.liveTrigger.lastPrice > 0
+      ? structureSlice.liveTrigger.lastPrice
+      : undefined
+  const spot = liveSpot ?? structureSlice?.tf15m?.price ?? structureSlice?.tf5m?.price ?? structureSlice?.tf1h?.price
   if (!spot || spot <= 0) {
     throw new Error(
       `Cannot resolve valid index spot price from structureSlice for ${structureSlice?.symbol || 'UNKNOWN'}`
@@ -194,7 +198,7 @@ ${regimePlaybook}
 
 ## MANDATORY MAS OUTPUT SCHEMA (OVERRIDE OUTPUT FORMAT ABOVE)
 1. Cite exact ground-truth indicator values in \`citedIndicators\` (\`rsi14\`, \`vwap\`, \`support\`, \`resistance\`).
-2. \`candidateIndexStopLoss\` and \`candidateIndexTargets\` MUST be on the underlying ${blackboard.symbol} INDEX scale (near ${blackboard.structureSlice.tf15m.price}).
+2. \`candidateIndexStopLoss\` and \`candidateIndexTargets\` MUST be on the underlying ${blackboard.symbol} INDEX scale (near live spot ${resolveIndexSpotPrice(blackboard.structureSlice)}).
 3. CONTINUATION TARGET PROJECTION:
    - On a BEARISH breakdown near intraday lows, NEVER set \`candidateIndexTargets[0]\` to nearby intraday \`support\`; project genuine continuation targets BELOW entry (>= 1.6x risk distance or 1.5x–2.5x ATR14 below entry).
    - On a BULLISH breakout near intraday highs, NEVER set \`candidateIndexTargets[0]\` to nearby intraday \`resistance\`; project genuine continuation targets ABOVE entry (>= 1.6x risk distance or 1.5x–2.5x ATR14 above entry).
@@ -722,6 +726,46 @@ ${JSON.stringify(blackboard.preFlightGates, null, 2)}
 ${blackboard.memoryContextTagged.value}`
   }
 
+  private shouldDowngradeGeometryHardVeto(
+    verdict: IndexCriticReport['verdict'],
+    parsed: JsonRecord,
+    blackboard: IndexOptionsBlackboard
+  ): boolean {
+    if (verdict !== 'HARD_VETO' || blackboard.preFlightGates.isBlocked) return false
+    const evidence = Array.isArray(parsed.counterEvidence) ? parsed.counterEvidence.map(String).join(' ') : ''
+    const text =
+      `${String(parsed.reason ?? '')} ${String(parsed.preMortemFailureScenario ?? '')} ${evidence}`.toLowerCase()
+    const terminalKeywords = [
+      'vix',
+      'circuit breaker',
+      'gti',
+      'blowoff',
+      'overheated',
+      'oversold',
+      'trap',
+      'squeeze',
+      'exhaustion',
+      'conflict',
+      'divergence',
+      'contradiction',
+      'massive resistance',
+      'massive support',
+      'pre-flight',
+      'preflight',
+    ]
+    const geometryKeywords = [
+      'risk-reward',
+      'risk:reward',
+      'r:r',
+      'target',
+      'entry price exceeds',
+      'below entry',
+      'above entry',
+      'parameter',
+    ]
+    return !terminalKeywords.some((k) => text.includes(k)) && geometryKeywords.some((k) => text.includes(k))
+  }
+
   private parseReport(raw: string, blackboard: IndexOptionsBlackboard): IndexCriticReport {
     const parsed = safeJsonParse<JsonRecord>(raw, {}, IndexAdversarialCriticAgent.AGENT_NAME)
     const fallbackVerdict: IndexCriticReport['verdict'] = blackboard.preFlightGates.isBlocked
@@ -729,10 +773,19 @@ ${blackboard.memoryContextTagged.value}`
       : blackboard.conflictMatrix?.hasDirectConflict
         ? 'CHALLENGE_REDUCE_SIZE'
         : 'APPROVE'
-    const verdict =
+    const rawVerdict =
       parsed.verdict === 'HARD_VETO' || parsed.verdict === 'CHALLENGE_REDUCE_SIZE' || parsed.verdict === 'APPROVE'
         ? parsed.verdict
         : fallbackVerdict
+    const downgraded = this.shouldDowngradeGeometryHardVeto(rawVerdict, parsed, blackboard)
+    const verdict: IndexCriticReport['verdict'] = downgraded ? 'CHALLENGE_REDUCE_SIZE' : rawVerdict
+    const baseConditions = Array.isArray(parsed.mandatoryConditions) ? parsed.mandatoryConditions.map(String) : []
+    const mandatoryConditions = downgraded
+      ? [
+          ...baseConditions,
+          'Project valid continuation targets (>= 1.5R) from live spot and pass verifyFinalIndexTradePlan.',
+        ]
+      : baseConditions
 
     return {
       verdict,
@@ -744,7 +797,7 @@ ${blackboard.memoryContextTagged.value}`
         parsed.flowContradictionDetected ?? blackboard.conflictMatrix?.hasDirectConflict
       ),
       recommendedConfidenceAdjustment: Math.max(-50, Math.min(10, Number(parsed.recommendedConfidenceAdjustment ?? 0))),
-      mandatoryConditions: Array.isArray(parsed.mandatoryConditions) ? parsed.mandatoryConditions.map(String) : [],
+      mandatoryConditions,
       reason: String(parsed.reason || 'Adversarial critique completed.'),
     }
   }
