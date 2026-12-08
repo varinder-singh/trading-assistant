@@ -4,6 +4,9 @@ import type { GTIScore, TechnicalAnalysis } from '../types/analysis.js'
 import type { MarketMode } from '../types/mode.js'
 import type { DailyContext } from '../types/technical-analysis.js'
 
+export type LLMTier = 'fast' | 'judge'
+export type LLMThinkingLevel = 'minimal' | 'low' | 'medium' | 'high'
+
 export interface LLMMessage {
   role: 'system' | 'user' | 'assistant'
   content: string
@@ -12,6 +15,8 @@ export interface LLMMessage {
 export interface LLMOptions {
   model?: string
   temperature?: number
+  tier?: LLMTier
+  thinkingLevel?: LLMThinkingLevel
 }
 
 export interface LLMToolParameterProperty {
@@ -44,6 +49,7 @@ export interface LLMChatWithToolsResult {
   estimatedInputTokens: number
   estimatedOutputTokens: number
   stepsUsed: number
+  model?: string
 }
 
 export interface LLMToolOptions extends LLMOptions {

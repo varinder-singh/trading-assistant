@@ -634,7 +634,8 @@ export class IndexAdversarialCriticAgent {
         { role: 'user', content: this.buildUserPrompt(blackboard) },
       ],
       tools,
-      0.2
+      0.2,
+      'judge'
     )
     budgetLedger.settle(2000, llmResult.estimatedInputTokens + llmResult.estimatedOutputTokens)
 
@@ -846,7 +847,8 @@ export class IndexDialecticCouncilAgent {
         { role: 'user', content: this.buildUserPrompt(blackboard) },
       ],
       tools,
-      0.1
+      0.1,
+      'judge'
     )
     budgetLedger.settle(2500, llmResult.estimatedInputTokens + llmResult.estimatedOutputTokens)
 
@@ -936,7 +938,7 @@ export class IndexDialecticCouncilAgent {
       toolCalls: [],
       otelAttributes: {
         'gen_ai.system': 'trading-mas-v3',
-        'gen_ai.request.model': process.env.AI_MODEL || 'gemini-2.5-flash',
+        'gen_ai.request.model': process.env.AI_MODEL_JUDGE || process.env.AI_MODEL || 'gemini-2.5-flash-lite',
         'gen_ai.agent.name': IndexDialecticCouncilAgent.AGENT_NAME,
         'gen_ai.usage.input_tokens': 0,
         'gen_ai.usage.output_tokens': 0,
@@ -1110,7 +1112,8 @@ export class IndexConsensusJudgeAgent {
         { role: 'user', content: this.buildUserPrompt(blackboard, repairHint) },
       ],
       tools,
-      0.1
+      0.1,
+      'judge'
     )
     budgetLedger.settle(2500, llmResult.estimatedInputTokens + llmResult.estimatedOutputTokens)
 

@@ -1,4 +1,4 @@
-import type { LLMChatWithToolsResult, LLMMessage, LLMProvider, LLMToolDefinition } from '../../types.js'
+import type { LLMChatWithToolsResult, LLMMessage, LLMProvider, LLMTier, LLMToolDefinition } from '../../types.js'
 import type { CapabilityGrant, TimeframeSummarySlice } from './types.js'
 import { createTaggedValue } from './contracts.js'
 import { MarketRegistry } from '../../../markets/registry.js'
@@ -91,12 +91,13 @@ export async function invokeProviderWithTools(
   provider: LLMProvider,
   messages: LLMMessage[],
   tools: LLMToolDefinition[],
-  temperature: number = 0.2
+  temperature: number = 0.2,
+  tier: LLMTier = 'fast'
 ): Promise<LLMChatWithToolsResult> {
   if (typeof provider.chatWithTools === 'function') {
-    return provider.chatWithTools(messages, tools, { temperature, maxToolRoundtrips: 3 })
+    return provider.chatWithTools(messages, tools, { temperature, maxToolRoundtrips: 3, tier })
   }
-  const text = await provider.chat(messages, { temperature })
+  const text = await provider.chat(messages, { temperature, tier })
   const estimatedInputTokens = Math.ceil(messages.reduce((sum, m) => sum + m.content.length, 0) / 4)
   return {
     text,

@@ -31,6 +31,7 @@
   },
   "dependencies": {
     "@alpacahq/alpaca-trade-api": "^5.0.0",
+    "@google/genai": "^3.8.0",
     "@google/generative-ai": "^0.24.1",
     "axios": "^1.15.2",
     "dotenv": "^17.4.2",

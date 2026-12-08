@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest'
+import { afterEach, describe, it, expect, vi } from 'vitest'
 import { GeminiProvider } from '../src/ai/providers/gemini.js'
 import type { LLMMessage, LLMToolDefinition } from '../src/ai/types.js'
 
@@ -32,22 +32,18 @@ const PARAM_TOOL: LLMToolDefinition = {
 
 describe('GeminiProvider.chatWithTools', () => {
   it('omits parameters schema for zero-argument tools to avoid Gemini malformed function calls', async () => {
-    const getGenerativeModel = vi.fn().mockReturnValue({
-      startChat: vi.fn().mockReturnValue({
-        sendMessage: vi.fn().mockResolvedValue({
-          response: {
-            functionCalls: () => undefined,
-            text: () => '{"bias":"NEUTRAL"}',
-          },
-        }),
+    const create = vi.fn().mockReturnValue({
+      sendMessage: vi.fn().mockResolvedValue({
+        functionCalls: undefined,
+        text: '{"bias":"NEUTRAL"}',
       }),
     })
 
-    const provider = new GeminiProvider({ getGenerativeModel } as any)
+    const provider = new GeminiProvider({ chats: { create } } as any)
     const result = await provider.chatWithTools(BASE_MESSAGES, [ZERO_ARG_TOOL, PARAM_TOOL])
 
     expect(result.text).toBe('{"bias":"NEUTRAL"}')
-    const declared = getGenerativeModel.mock.calls[0]?.[0]?.tools?.[0]?.functionDeclarations
+    const declared = create.mock.calls[0]?.[0]?.config?.tools?.[0]?.functionDeclarations
     expect(declared).toHaveLength(2)
     expect(declared[0]).toEqual({ name: 'inspectGtiComponents', description: 'Returns GTI components.' })
     expect(declared[0]).not.toHaveProperty('parameters')
@@ -58,66 +54,66 @@ describe('GeminiProvider.chatWithTools', () => {
     const sendMessageWithTools = vi
       .fn()
       .mockResolvedValueOnce({
-        response: {
-          functionCalls: () => [{ name: 'inspectGtiComponents', args: {} }],
-          text: () => '',
-        },
+        functionCalls: [{ id: 'call-1', name: 'inspectGtiComponents', args: {} }],
+        text: '',
       })
       .mockResolvedValueOnce({
-        response: {
-          functionCalls: () => [{ name: 'inspectGtiComponents', args: {} }],
-          text: () => '',
-        },
+        functionCalls: [{ id: 'call-2', name: 'inspectGtiComponents', args: {} }],
+        text: '',
       })
 
     const sendMessageJsonOnly = vi.fn().mockResolvedValue({
-      response: {
-        text: () => '{"bias":"NEUTRAL","confidence":55,"vixRegime":"CALM"}',
-      },
+      text: '{"bias":"NEUTRAL","confidence":55,"vixRegime":"CALM"}',
     })
 
-    const startChatJsonOnly = vi.fn().mockReturnValue({ sendMessage: sendMessageJsonOnly })
-    const getGenerativeModel = vi.fn((params: any) =>
-      params.tools
-        ? { startChat: vi.fn().mockReturnValue({ sendMessage: sendMessageWithTools }) }
-        : { startChat: startChatJsonOnly }
+    const create = vi.fn((params: any) =>
+      params.config?.tools
+        ? { sendMessage: sendMessageWithTools }
+        : { sendMessage: sendMessageJsonOnly }
     )
 
-    const provider = new GeminiProvider({ getGenerativeModel } as any)
+    const provider = new GeminiProvider({ chats: { create } } as any)
     const result = await provider.chatWithTools(BASE_MESSAGES, [ZERO_ARG_TOOL], { maxToolRoundtrips: 1 })
 
     expect(result.toolCalls).toHaveLength(1)
     expect(JSON.parse(result.text)).toEqual({ bias: 'NEUTRAL', confidence: 55, vixRegime: 'CALM' })
-    expect(startChatJsonOnly).toHaveBeenCalledWith(
+    expect(sendMessageWithTools).toHaveBeenNthCalledWith(2, {
+      message: [
+        {
+          functionResponse: {
+            id: 'call-1',
+            name: 'inspectGtiComponents',
+            response: { gtiScore: { composite: 0 } },
+          },
+        },
+      ],
+    })
+    expect(create).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        generationConfig: expect.objectContaining({ responseMimeType: 'application/json' }),
+        config: expect.objectContaining({ responseMimeType: 'application/json' }),
       })
     )
-    expect(sendMessageJsonOnly.mock.calls[0]?.[0]).toContain('inspectGtiComponents')
+    expect(sendMessageJsonOnly.mock.calls[0]?.[0]?.message).toContain('inspectGtiComponents')
   })
 
   it('synthesizes final JSON without tools when Gemini returns empty text with MALFORMED_FUNCTION_CALL', async () => {
     const sendMessageWithTools = vi.fn().mockResolvedValue({
-      response: {
-        functionCalls: () => undefined,
-        candidates: [{ finishReason: 'MALFORMED_FUNCTION_CALL' }],
-        text: () => '',
-      },
+      functionCalls: undefined,
+      candidates: [{ finishReason: 'MALFORMED_FUNCTION_CALL' }],
+      text: '',
     })
 
     const sendMessageJsonOnly = vi.fn().mockResolvedValue({
-      response: {
-        text: () => '{"verdict":"HARD_VETO","flowContradictionDetected":true}',
-      },
+      text: '{"verdict":"HARD_VETO","flowContradictionDetected":true}',
     })
 
-    const getGenerativeModel = vi.fn((params: any) =>
-      params.tools
-        ? { startChat: vi.fn().mockReturnValue({ sendMessage: sendMessageWithTools }) }
-        : { startChat: vi.fn().mockReturnValue({ sendMessage: sendMessageJsonOnly }) }
+    const create = vi.fn((params: any) =>
+      params.config?.tools
+        ? { sendMessage: sendMessageWithTools }
+        : { sendMessage: sendMessageJsonOnly }
     )
 
-    const provider = new GeminiProvider({ getGenerativeModel } as any)
+    const provider = new GeminiProvider({ chats: { create } } as any)
     const result = await provider.chatWithTools(BASE_MESSAGES, [ZERO_ARG_TOOL])
 
     expect(result.toolCalls).toHaveLength(0)
@@ -126,29 +122,139 @@ describe('GeminiProvider.chatWithTools', () => {
 
   it('synthesizes final JSON without tools when tool-mode model returns conversational prose instead of JSON', async () => {
     const sendMessageWithTools = vi.fn().mockResolvedValue({
-      response: {
-        functionCalls: () => undefined,
-        candidates: [{ finishReason: 'STOP' }],
-        text: () =>
-          'I need more information to perform the adversarial pre-mortem. Please provide optionType and strike.',
-      },
+      functionCalls: undefined,
+      candidates: [{ finishReason: 'STOP' }],
+      text: 'I need more information to perform the adversarial pre-mortem. Please provide optionType and strike.',
     })
 
     const sendMessageJsonOnly = vi.fn().mockResolvedValue({
-      response: {
-        text: () => '{"verdict":"APPROVE","flowContradictionDetected":false}',
-      },
+      text: '{"verdict":"APPROVE","flowContradictionDetected":false}',
     })
 
-    const getGenerativeModel = vi.fn((params: any) =>
-      params.tools
-        ? { startChat: vi.fn().mockReturnValue({ sendMessage: sendMessageWithTools }) }
-        : { startChat: vi.fn().mockReturnValue({ sendMessage: sendMessageJsonOnly }) }
+    const create = vi.fn((params: any) =>
+      params.config?.tools
+        ? { sendMessage: sendMessageWithTools }
+        : { sendMessage: sendMessageJsonOnly }
     )
 
-    const provider = new GeminiProvider({ getGenerativeModel } as any)
+    const provider = new GeminiProvider({ chats: { create } } as any)
     const result = await provider.chatWithTools(BASE_MESSAGES, [ZERO_ARG_TOOL])
 
     expect(JSON.parse(result.text)).toEqual({ verdict: 'APPROVE', flowContradictionDetected: false })
+  })
+})
+
+describe('GeminiProvider two-tier routing and Gemini 3 thinkingConfig', () => {
+  const savedEnv = {
+    AI_MODEL: process.env.AI_MODEL,
+    AI_MODEL_FAST: process.env.AI_MODEL_FAST,
+    AI_MODEL_JUDGE: process.env.AI_MODEL_JUDGE,
+    AI_THINKING_FAST: process.env.AI_THINKING_FAST,
+    AI_THINKING_JUDGE: process.env.AI_THINKING_JUDGE,
+  }
+
+  afterEach(() => {
+    for (const [key, value] of Object.entries(savedEnv)) {
+      if (value === undefined) {
+        delete process.env[key]
+      } else {
+        process.env[key] = value
+      }
+    }
+  })
+
+  it("resolves tier 'fast' to AI_MODEL_FAST with MINIMAL thinkingConfig on Gemini 3", async () => {
+    process.env.AI_MODEL_FAST = 'gemini-3.5-flash-lite'
+    process.env.AI_MODEL_JUDGE = 'gemini-3.8-flash'
+
+    const create = vi.fn().mockReturnValue({
+      sendMessage: vi.fn().mockResolvedValue({
+        functionCalls: undefined,
+        text: '{"bias":"BULLISH"}',
+      }),
+    })
+
+    const provider = new GeminiProvider({ chats: { create } } as any)
+    const result = await provider.chatWithTools(BASE_MESSAGES, [ZERO_ARG_TOOL], { tier: 'fast' })
+
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: 'gemini-3.5-flash-lite',
+        config: expect.objectContaining({
+          thinkingConfig: { thinkingLevel: 'MINIMAL' },
+        }),
+      })
+    )
+    expect(result.model).toBe('gemini-3.5-flash-lite')
+  })
+
+  it("resolves tier 'judge' to AI_MODEL_JUDGE with LOW thinkingConfig on Gemini 3", async () => {
+    process.env.AI_MODEL_FAST = 'gemini-3.5-flash-lite'
+    process.env.AI_MODEL_JUDGE = 'gemini-3.8-flash'
+
+    const create = vi.fn().mockReturnValue({
+      sendMessage: vi.fn().mockResolvedValue({
+        functionCalls: undefined,
+        text: '{"decision":"NO_TRADE"}',
+      }),
+    })
+
+    const provider = new GeminiProvider({ chats: { create } } as any)
+    const result = await provider.chatWithTools(BASE_MESSAGES, [ZERO_ARG_TOOL], { tier: 'judge' })
+
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: 'gemini-3.8-flash',
+        config: expect.objectContaining({
+          thinkingConfig: { thinkingLevel: 'LOW' },
+        }),
+      })
+    )
+    expect(result.model).toBe('gemini-3.8-flash')
+  })
+
+  it('omits thinkingConfig for non-Gemini-3 models such as gemini-2.5-flash-lite', async () => {
+    process.env.AI_MODEL_FAST = 'gemini-2.5-flash-lite'
+    process.env.AI_THINKING_FAST = 'minimal'
+
+    const create = vi.fn().mockReturnValue({
+      sendMessage: vi.fn().mockResolvedValue({
+        text: '{"ok":true}',
+      }),
+    })
+
+    const provider = new GeminiProvider({ chats: { create } } as any)
+    const text = await provider.chat(BASE_MESSAGES, { tier: 'fast' })
+
+    expect(JSON.parse(text)).toEqual({ ok: true })
+    const config = create.mock.calls[0]?.[0]?.config
+    expect(config).not.toHaveProperty('thinkingConfig')
+  })
+
+  it('filters out thought=true parts when extracting JSON response text', async () => {
+    process.env.AI_MODEL_FAST = 'gemini-3.8-flash'
+
+    const create = vi.fn().mockReturnValue({
+      sendMessage: vi.fn().mockResolvedValue({
+        candidates: [
+          {
+            content: {
+              parts: [
+                { thought: true, text: 'Internal reasoning: considering bullish trap...' },
+                { text: '{"verdict":"APPROVE","confidence":82}' },
+              ],
+            },
+          },
+        ],
+        functionCalls: undefined,
+        text: 'Internal reasoning: considering bullish trap...{"verdict":"APPROVE","confidence":82}',
+      }),
+    })
+
+    const provider = new GeminiProvider({ chats: { create } } as any)
+    const result = await provider.chatWithTools(BASE_MESSAGES, [ZERO_ARG_TOOL], { tier: 'judge' })
+
+    expect(result.text).toBe('{"verdict":"APPROVE","confidence":82}')
+    expect(JSON.parse(result.text)).toEqual({ verdict: 'APPROVE', confidence: 82 })
   })
 })

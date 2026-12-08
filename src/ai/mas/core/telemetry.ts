@@ -22,7 +22,8 @@ export function buildTraceSpan(params: {
   const durationMs = Math.max(1, Date.now() - params.startedAtMs)
   const otelAttributes: OTelMasSpanAttributes = Object.freeze({
     'gen_ai.system': 'trading-mas-v3',
-    'gen_ai.request.model': process.env.AI_MODEL || 'gemini-2.5-flash',
+    'gen_ai.request.model':
+      params.llmResult.model || process.env.AI_MODEL_FAST || process.env.AI_MODEL || 'gemini-2.5-flash-lite',
     'gen_ai.agent.name': params.agentName,
     'gen_ai.usage.input_tokens': params.llmResult.estimatedInputTokens,
     'gen_ai.usage.output_tokens': params.llmResult.estimatedOutputTokens,

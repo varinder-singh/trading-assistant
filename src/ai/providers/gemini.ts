@@ -1,15 +1,29 @@
-import { GoogleGenerativeAI, HarmBlockThreshold, HarmCategory, SchemaType } from '@google/generative-ai'
+import { GoogleGenAI, HarmBlockThreshold, HarmCategory, ThinkingLevel, Type } from '@google/genai'
+import type { FunctionDeclaration, GenerateContentConfig } from '@google/genai'
 import type {
   LLMChatWithToolsResult,
   LLMMessage,
   LLMOptions,
   LLMProvider,
+  LLMThinkingLevel,
   LLMToolCallRecord,
   LLMToolDefinition,
   LLMToolOptions,
 } from '../types.js'
 
-type GeminiModelParams = Parameters<GoogleGenerativeAI['getGenerativeModel']>[0]
+const VALID_THINKING_LEVELS: readonly LLMThinkingLevel[] = ['minimal', 'low', 'medium', 'high']
+
+const SDK_THINKING_LEVEL: Record<LLMThinkingLevel, ThinkingLevel> = {
+  minimal: ThinkingLevel.MINIMAL,
+  low: ThinkingLevel.LOW,
+  medium: ThinkingLevel.MEDIUM,
+  high: ThinkingLevel.HIGH,
+}
+
+function parseThinkingLevel(raw: string | undefined): LLMThinkingLevel | undefined {
+  const normalized = raw?.trim().toLowerCase()
+  return VALID_THINKING_LEVELS.find((level) => level === normalized)
+}
 
 function estimateTokens(text: string): number {
   return Math.ceil(text.length / 4)
@@ -18,15 +32,40 @@ function estimateTokens(text: string): number {
 export class GeminiProvider implements LLMProvider {
   name = 'gemini'
 
-  constructor(private genAI: GoogleGenerativeAI | null = null) {}
+  constructor(private genAI: GoogleGenAI | null = null) {}
 
-  private ensureClient(): GoogleGenerativeAI {
+  private resolveModelConfig(options?: LLMOptions): { modelName: string; thinkingLevel?: LLMThinkingLevel } {
+    const explicitModel = options?.model?.trim()
+    const envFast = process.env.AI_MODEL_FAST?.trim()
+    const envJudge = process.env.AI_MODEL_JUDGE?.trim()
+    const envFallback = process.env.AI_MODEL?.trim()
+
+    const modelName = explicitModel
+      ? explicitModel
+      : options?.tier === 'judge'
+        ? envJudge || envFast || envFallback || 'gemini-2.5-flash-lite'
+        : envFast || envFallback || 'gemini-2.5-flash-lite'
+
+    if (!modelName.startsWith('gemini-3')) {
+      return { modelName }
+    }
+
+    const rawLevel =
+      options?.thinkingLevel ||
+      (options?.tier === 'judge' ? process.env.AI_THINKING_JUDGE : process.env.AI_THINKING_FAST) ||
+      (options?.tier === 'judge' ? 'low' : 'minimal')
+
+    const thinkingLevel = parseThinkingLevel(rawLevel)
+    return thinkingLevel ? { modelName, thinkingLevel } : { modelName }
+  }
+
+  private ensureClient(): GoogleGenAI {
     if (!this.genAI) {
       const apiKey = process.env.GEMINI_API_KEY
       if (!apiKey) {
         throw new Error('GEMINI_API_KEY environment variable is required')
       }
-      this.genAI = new GoogleGenerativeAI(apiKey)
+      this.genAI = new GoogleGenAI({ apiKey })
     }
     return this.genAI
   }
@@ -52,57 +91,74 @@ export class GeminiProvider implements LLMProvider {
     ]
   }
 
+  private buildConfig(params: {
+    systemInstruction?: string
+    temperature: number
+    thinkingLevel?: LLMThinkingLevel
+    jsonMode: boolean
+    tools?: LLMToolDefinition[]
+  }): GenerateContentConfig {
+    const { systemInstruction, temperature, thinkingLevel, jsonMode, tools } = params
+    return {
+      ...(systemInstruction ? { systemInstruction } : {}),
+      safetySettings: this.buildSafetySettings(),
+      temperature,
+      ...(jsonMode ? { responseMimeType: 'application/json' } : {}),
+      ...(thinkingLevel ? { thinkingConfig: { thinkingLevel: SDK_THINKING_LEVEL[thinkingLevel] } } : {}),
+      ...(tools && tools.length > 0
+        ? { tools: [{ functionDeclarations: tools.map((t) => this.buildFunctionDeclaration(t)) }] }
+        : {}),
+    }
+  }
+
+  private buildHistory(userMessages: LLMMessage[]) {
+    return userMessages.slice(0, -1).map((m) => ({
+      role: m.role === 'assistant' ? 'model' : 'user',
+      parts: [{ text: m.content }],
+    }))
+  }
+
   public async chat(messages: LLMMessage[], options?: LLMOptions): Promise<string> {
     const client = this.ensureClient()
-    const modelName = options?.model || 'gemini-2.5-flash-lite'
+    const { modelName, thinkingLevel } = this.resolveModelConfig(options)
     const systemMessage = messages.find((m) => m.role === 'system')
     const userMessages = messages.filter((m) => m.role !== 'system')
-
-    const modelParams: GeminiModelParams = {
-      model: modelName,
-      ...(systemMessage ? { systemInstruction: systemMessage.content } : {}),
-      safetySettings: this.buildSafetySettings(),
+    const lastMessage = userMessages[userMessages.length - 1]
+    if (!lastMessage) {
+      throw new Error('No user message provided for Gemini chat')
     }
 
     console.log(
-      `[Gemini] Starting chat with model: ${modelName} (System Instruction: ${systemMessage?.content.length || 0} chars)`
+      `[Gemini] Starting chat with model: ${modelName}${thinkingLevel ? ` (thinking=${thinkingLevel})` : ''} (System Instruction: ${systemMessage?.content.length || 0} chars)`
     )
 
     try {
-      const model = client.getGenerativeModel(modelParams)
-
-      const chat = model.startChat({
-        history: userMessages.slice(0, -1).map((m) => ({
-          role: m.role === 'assistant' ? 'model' : 'user',
-          parts: [{ text: m.content }],
-        })),
-        generationConfig: {
+      const chat = client.chats.create({
+        model: modelName,
+        history: this.buildHistory(userMessages),
+        config: this.buildConfig({
+          ...(systemMessage ? { systemInstruction: systemMessage.content } : {}),
           temperature: options?.temperature ?? 0.7,
-          responseMimeType: 'application/json',
-        },
+          ...(thinkingLevel ? { thinkingLevel } : {}),
+          jsonMode: true,
+        }),
       })
 
-      const lastMessage = userMessages[userMessages.length - 1]
-      if (!lastMessage) {
-        throw new Error('No user message provided for Gemini chat')
-      }
-
-      const result = await chat.sendMessage(lastMessage.content)
-      const response = await result.response
-      return response.text()
+      const response = await chat.sendMessage({ message: lastMessage.content })
+      return this.safeExtractText(response)
     } catch (error: any) {
       console.error('[Gemini] API Error:', JSON.stringify(error, null, 2) || error.message || error)
       throw error
     }
   }
 
-  private mapSchemaType(type: string): SchemaType {
-    if (type === 'number') return SchemaType.NUMBER
-    if (type === 'boolean') return SchemaType.BOOLEAN
-    return SchemaType.STRING
+  private mapSchemaType(type: string): Type {
+    if (type === 'number') return Type.NUMBER
+    if (type === 'boolean') return Type.BOOLEAN
+    return Type.STRING
   }
 
-  private buildFunctionDeclaration(tool: LLMToolDefinition) {
+  private buildFunctionDeclaration(tool: LLMToolDefinition): FunctionDeclaration {
     const entries = Object.entries(tool.parameters.properties)
     if (entries.length === 0) {
       return { name: tool.name, description: tool.description }
@@ -111,7 +167,7 @@ export class GeminiProvider implements LLMProvider {
       name: tool.name,
       description: tool.description,
       parameters: {
-        type: SchemaType.OBJECT,
+        type: Type.OBJECT,
         properties: Object.fromEntries(
           entries.map(([key, prop]) => [key, { type: this.mapSchemaType(prop.type), description: prop.description }])
         ),
@@ -122,6 +178,16 @@ export class GeminiProvider implements LLMProvider {
 
   private safeExtractText(response: any): string {
     try {
+      const parts = response?.candidates?.[0]?.content?.parts
+      if (Array.isArray(parts) && parts.length > 0) {
+        return parts
+          .filter((part: any) => !part?.thought && typeof part?.text === 'string')
+          .map((part: any) => part.text)
+          .join('')
+      }
+      if (typeof response?.text === 'string') {
+        return response.text
+      }
       return typeof response?.text === 'function' ? String(response.text() || '') : ''
     } catch {
       return ''
@@ -153,6 +219,7 @@ export class GeminiProvider implements LLMProvider {
     tools: LLMToolDefinition[],
     options?: LLMToolOptions
   ): Promise<LLMChatWithToolsResult> {
+    const { modelName, thinkingLevel } = this.resolveModelConfig(options)
     if (tools.length === 0) {
       const text = await this.chat(messages, options)
       const inputTokens = messages.reduce((sum, m) => sum + estimateTokens(m.content), 0)
@@ -162,11 +229,11 @@ export class GeminiProvider implements LLMProvider {
         estimatedInputTokens: inputTokens,
         estimatedOutputTokens: estimateTokens(text),
         stepsUsed: 1,
+        model: modelName,
       }
     }
 
     const client = this.ensureClient()
-    const modelName = options?.model || 'gemini-2.5-flash-lite'
     const systemMessage = messages.find((m) => m.role === 'system')
     const userMessages = messages.filter((m) => m.role !== 'system')
     const maxRoundtrips = options?.maxToolRoundtrips ?? 2
@@ -175,30 +242,32 @@ export class GeminiProvider implements LLMProvider {
       throw new Error('No user message provided for Gemini chatWithTools')
     }
 
-    const model = client.getGenerativeModel({
+    console.log(
+      `[Gemini] Starting tool-chat with model: ${modelName}${thinkingLevel ? ` (thinking=${thinkingLevel})` : ''} (tools=${tools.length})`
+    )
+
+    const chatSession = client.chats.create({
       model: modelName,
-      ...(systemMessage ? { systemInstruction: systemMessage.content } : {}),
-      safetySettings: this.buildSafetySettings(),
-      tools: [{ functionDeclarations: tools.map((t) => this.buildFunctionDeclaration(t)) as any }],
+      history: this.buildHistory(userMessages),
+      config: this.buildConfig({
+        ...(systemMessage ? { systemInstruction: systemMessage.content } : {}),
+        temperature: options?.temperature ?? 0.2,
+        ...(thinkingLevel ? { thinkingLevel } : {}),
+        jsonMode: false,
+        tools,
+      }),
     })
 
-    const chatSession = model.startChat({
-      history: userMessages.slice(0, -1).map((m) => ({
-        role: m.role === 'assistant' ? 'model' : 'user',
-        parts: [{ text: m.content }],
-      })),
-      generationConfig: { temperature: options?.temperature ?? 0.2 },
-    })
-
-    const initialResult = await chatSession.sendMessage(lastMessage.content)
+    const initialResponse = await chatSession.sendMessage({ message: lastMessage.content })
     const initialInputTokens = messages.reduce((sum, m) => sum + estimateTokens(m.content), 0)
 
     return this.resolveToolLoop({
       chatSession,
-      response: initialResult.response,
+      response: initialResponse,
       messages,
       tools,
       options,
+      modelName,
       currentRound: 0,
       maxRoundtrips,
       recordedCalls: [],
@@ -213,6 +282,7 @@ export class GeminiProvider implements LLMProvider {
     messages: LLMMessage[]
     tools: LLMToolDefinition[]
     options: LLMToolOptions | undefined
+    modelName: string
     currentRound: number
     maxRoundtrips: number
     recordedCalls: LLMToolCallRecord[]
@@ -225,6 +295,7 @@ export class GeminiProvider implements LLMProvider {
       messages,
       tools,
       options,
+      modelName,
       currentRound,
       maxRoundtrips,
       recordedCalls,
@@ -232,13 +303,14 @@ export class GeminiProvider implements LLMProvider {
       outputTokens,
     } = params
 
-    const functionCalls = typeof response.functionCalls === 'function' ? response.functionCalls() : undefined
+    const functionCalls = Array.isArray(response?.functionCalls) ? response.functionCalls : undefined
     if (!functionCalls || functionCalls.length === 0 || currentRound >= maxRoundtrips) {
       return this.finalizeToolResponse({
         response,
         functionCalls,
         messages,
         options,
+        modelName,
         currentRound,
         recordedCalls,
         inputTokens,
@@ -247,12 +319,12 @@ export class GeminiProvider implements LLMProvider {
     }
 
     const executedBatch = await this.executeToolBatch(functionCalls, tools)
-    const nextResult = await chatSession.sendMessage(executedBatch.map((b) => b.part))
+    const nextResponse = await chatSession.sendMessage({ message: executedBatch.map((b) => b.part) })
     const batchTokens = executedBatch.reduce((sum, b) => sum + estimateTokens(JSON.stringify(b.record.result)), 0)
 
     return this.resolveToolLoop({
       ...params,
-      response: nextResult.response,
+      response: nextResponse,
       currentRound: currentRound + 1,
       recordedCalls: [...recordedCalls, ...executedBatch.map((b) => b.record)],
       inputTokens: inputTokens + batchTokens,
@@ -270,13 +342,23 @@ export class GeminiProvider implements LLMProvider {
     functionCalls: any[] | undefined
     messages: LLMMessage[]
     options: LLMToolOptions | undefined
+    modelName: string
     currentRound: number
     recordedCalls: LLMToolCallRecord[]
     inputTokens: number
     outputTokens: number
   }): Promise<LLMChatWithToolsResult> {
-    const { response, functionCalls, messages, options, currentRound, recordedCalls, inputTokens, outputTokens } =
-      params
+    const {
+      response,
+      functionCalls,
+      messages,
+      options,
+      modelName,
+      currentRound,
+      recordedCalls,
+      inputTokens,
+      outputTokens,
+    } = params
     const rawText = this.safeExtractText(response)
     if (rawText.trim().length > 0 && this.hasJsonObject(rawText)) {
       return {
@@ -285,6 +367,7 @@ export class GeminiProvider implements LLMProvider {
         estimatedInputTokens: inputTokens,
         estimatedOutputTokens: outputTokens + estimateTokens(rawText),
         stepsUsed: currentRound + 1,
+        model: modelName,
       }
     }
 
@@ -300,22 +383,24 @@ export class GeminiProvider implements LLMProvider {
       estimatedInputTokens: inputTokens,
       estimatedOutputTokens: outputTokens + estimateTokens(synthesized),
       stepsUsed: currentRound + 2,
+      model: modelName,
     }
   }
 
   private async executeToolBatch(
-    functionCalls: { name: string; args: Record<string, unknown> }[],
+    functionCalls: { id?: string; name?: string; args?: Record<string, unknown> }[],
     tools: LLMToolDefinition[]
   ) {
     return Promise.all(
       functionCalls.map(async (call) => {
+        const callName = call.name || ''
         const startMs = Date.now()
-        const matchingTool = tools.find((t) => t.name === call.name)
+        const matchingTool = tools.find((t) => t.name === callName)
         const result = matchingTool
           ? await Promise.resolve(matchingTool.execute(call.args || {}))
-          : { error: `Unknown tool ${call.name}`, attempts: 1, suggestion: 'Use a declared tool name.' }
+          : { error: `Unknown tool ${callName}`, attempts: 1, suggestion: 'Use a declared tool name.' }
         const record: LLMToolCallRecord = {
-          toolName: call.name,
+          toolName: callName,
           args: call.args || {},
           result,
           durationMs: Date.now() - startMs,
@@ -324,8 +409,12 @@ export class GeminiProvider implements LLMProvider {
           record,
           part: {
             functionResponse: {
-              name: call.name,
-              response: typeof result === 'object' && result !== null ? result : { value: result },
+              ...(call.id ? { id: call.id } : {}),
+              name: callName,
+              response: (typeof result === 'object' && result !== null ? result : { value: result }) as Record<
+                string,
+                unknown
+              >,
             },
           },
         }

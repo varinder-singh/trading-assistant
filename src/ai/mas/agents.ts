@@ -7,6 +7,7 @@ import type {
   LLMChatWithToolsResult,
   LLMMessage,
   LLMProvider,
+  LLMTier,
   LLMToolDefinition,
   TradingAgentType,
 } from '../types.js'
@@ -87,12 +88,13 @@ async function invokeProviderWithTools(
   provider: LLMProvider,
   messages: LLMMessage[],
   tools: LLMToolDefinition[],
-  temperature: number = 0.2
+  temperature: number = 0.2,
+  tier: LLMTier = 'fast'
 ): Promise<LLMChatWithToolsResult> {
   if (typeof provider.chatWithTools === 'function') {
-    return provider.chatWithTools(messages, tools, { temperature, maxToolRoundtrips: 2 })
+    return provider.chatWithTools(messages, tools, { temperature, maxToolRoundtrips: 2, tier })
   }
-  const text = await provider.chat(messages, { temperature })
+  const text = await provider.chat(messages, { temperature, tier })
   const estimatedInputTokens = Math.ceil(messages.reduce((s, m) => s + m.content.length, 0) / 4)
   const estimatedOutputTokens = Math.ceil(text.length / 4)
   return {
@@ -780,7 +782,8 @@ export class AdversarialCriticAgent {
         { role: 'user', content: userPrompt },
       ],
       tools,
-      0.2
+      0.2,
+      'judge'
     )
     const totalTokens = llmResult.estimatedInputTokens + llmResult.estimatedOutputTokens
     budgetLedger.settle(2000, totalTokens)
@@ -1001,7 +1004,8 @@ ${JSON.stringify(blackboard.criticEnvelope?.handoff.claim ?? null, null, 2)}`
         { role: 'user', content: userPrompt },
       ],
       [],
-      0.1
+      0.1,
+      'judge'
     )
     const totalTokens = llmResult.estimatedInputTokens + llmResult.estimatedOutputTokens
     budgetLedger.settle(2500, totalTokens)
@@ -1106,7 +1110,7 @@ ${JSON.stringify(blackboard.criticEnvelope?.handoff.claim ?? null, null, 2)}`
       toolCalls: [],
       otelAttributes: {
         'gen_ai.system': 'AntigravityMAS',
-        'gen_ai.request.model': 'gemini-flash',
+        'gen_ai.request.model': process.env.AI_MODEL_JUDGE || process.env.AI_MODEL || 'gemini-2.5-flash-lite',
         'gen_ai.agent.name': DialecticCouncilAgent.AGENT_NAME,
         'gen_ai.usage.input_tokens': 0,
         'gen_ai.usage.output_tokens': 0,
@@ -1329,7 +1333,8 @@ ${blackboard.deliberationCouncil ? `## DELIBERATION COUNCIL SYNTHESIS\n${JSON.st
         { role: 'user', content: userPrompt },
       ],
       [],
-      0.1
+      0.1,
+      'judge'
     )
     const totalTokens = llmResult.estimatedInputTokens + llmResult.estimatedOutputTokens
     budgetLedger.settle(2500, totalTokens)
@@ -1657,7 +1662,8 @@ function buildTraceSpan(params: {
   const durationMs = Math.max(1, Date.now() - params.startedAtMs)
   const otelAttributes: OTelMasSpanAttributes = Object.freeze({
     'gen_ai.system': 'trading-mas-v2',
-    'gen_ai.request.model': process.env.AI_MODEL || 'gemini-2.5-flash',
+    'gen_ai.request.model':
+      params.llmResult.model || process.env.AI_MODEL_FAST || process.env.AI_MODEL || 'gemini-2.5-flash-lite',
     'gen_ai.agent.name': params.agentName,
     'gen_ai.usage.input_tokens': params.llmResult.estimatedInputTokens,
     'gen_ai.usage.output_tokens': params.llmResult.estimatedOutputTokens,
