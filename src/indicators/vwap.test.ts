@@ -36,4 +36,44 @@ describe('calculateVWAP', () => {
     expect(twap).toBe(24120)
     expect(calculateVWAPZScore([c1, c2], twap)).toBeCloseTo(1, 5)
   })
+
+  it('supports CandleBuilder candles carrying timestamp (ms) or date ISO string without time', () => {
+    const baseMs = Date.parse('2026-12-09T06:00:00.000Z')
+    const candles = [
+      { open: 100, high: 110, low: 90, close: 100, volume: 100, timestamp: baseMs } as unknown as Candle,
+      {
+        open: 110,
+        high: 120,
+        low: 100,
+        close: 110,
+        volume: 200,
+        date: new Date(baseMs + 5 * 60 * 1000).toISOString(),
+      } as unknown as Candle,
+    ]
+
+    expect(calculateVWAP(candles)).toBeCloseTo(106.67, 2)
+  })
+
+  it('falls back gracefully instead of throwing RangeError when timestamps are NaN or missing', () => {
+    const candles = [
+      { open: 100, high: 110, low: 90, close: 100, volume: 100, time: Number.NaN },
+      { open: 110, high: 120, low: 100, close: 110, volume: 200, time: undefined as unknown as number },
+    ]
+
+    expect(() => calculateVWAP(candles)).not.toThrow()
+    expect(calculateVWAP(candles)).toBeCloseTo(106.67, 2)
+  })
+
+  it('filters multi-day candles to only the latest trading session day', () => {
+    const prevDay = Math.floor(Date.parse('2026-12-08T09:00:00.000Z') / 1000)
+    const today = Math.floor(Date.parse('2026-12-09T05:00:00.000Z') / 1000)
+
+    const candles: Candle[] = [
+      { open: 500, high: 520, low: 480, close: 500, volume: 1000, time: prevDay },
+      { open: 100, high: 110, low: 90, close: 100, volume: 100, time: today },
+      { open: 110, high: 120, low: 100, close: 110, volume: 200, time: today + 300 },
+    ]
+
+    expect(calculateVWAP(candles)).toBeCloseTo(106.67, 2)
+  })
 })

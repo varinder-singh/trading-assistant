@@ -1,14 +1,46 @@
 import type { Candle } from '../types/analysis.js'
 
+type TimestampedCandle = Candle & {
+  timestamp?: number
+  date?: string | Date
+}
+
+function normalizeEpochMs(value: number): number {
+  return value > 1e11 ? value : value * 1000
+}
+
+function resolveCandleTimeMs(candle: TimestampedCandle): number | null {
+  if (typeof candle.time === 'number' && Number.isFinite(candle.time)) {
+    return normalizeEpochMs(candle.time)
+  }
+  if (typeof candle.timestamp === 'number' && Number.isFinite(candle.timestamp)) {
+    return normalizeEpochMs(candle.timestamp)
+  }
+  if (candle.date) {
+    const parsed = Date.parse(String(candle.date))
+    return Number.isFinite(parsed) ? parsed : null
+  }
+  return null
+}
+
+function toUtcDateKey(timeMs: number | null): string | null {
+  if (timeMs === null || !Number.isFinite(timeMs)) return null
+  const date = new Date(timeMs)
+  return Number.isFinite(date.getTime()) ? date.toISOString().split('T')[0]! : null
+}
+
 export function calculateVWAP(candles: Candle[]): number {
   if (candles.length === 0) return 0
 
-  const getTimeMs = (time: number) => (time > 1e11 ? time : time * 1000)
-  const getDateStr = (time: number) => new Date(getTimeMs(time)).toISOString().split('T')[0]
+  const entries = candles.map((candle) => ({
+    candle,
+    dateKey: toUtcDateKey(resolveCandleTimeMs(candle as TimestampedCandle)),
+  }))
 
-  const lastCandle = candles[candles.length - 1]!
-  const lastDate = getDateStr(lastCandle.time)
-  const todayCandles = candles.filter((c) => getDateStr(c.time) === lastDate)
+  const lastDatedEntry = [...entries].reverse().find((entry) => entry.dateKey !== null)
+  const todayCandles = lastDatedEntry
+    ? entries.filter((entry) => entry.dateKey === lastDatedEntry.dateKey).map((entry) => entry.candle)
+    : candles
 
   const { cumulativePV, cumulativeVolume, cumulativeTypicalPrice } = todayCandles.reduce(
     (acc, c) => {

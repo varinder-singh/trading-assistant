@@ -362,30 +362,39 @@ export class PaperTrader extends EventEmitter {
     })
   }
 
+  private async resolvePositionInjectedCandles(symbol: string) {
+    const underlyingToken = await getInstrumentToken(this.kc, symbol)
+    const hasLiveStream =
+      Boolean(underlyingToken) &&
+      typeof this.builder.hasRecentLiveTicks === 'function' &&
+      this.builder.hasRecentLiveTicks(underlyingToken!)
+
+    if (!hasLiveStream || !underlyingToken) {
+      return undefined
+    }
+
+    await this.builder.seedFromKite(this.kc, underlyingToken)
+    const macro = await getMacroCandles(symbol, this.kc)
+
+    return {
+      candles1d: macro.candles1d,
+      candles1h: macro.candles1h,
+      candles30m: this.builder.getCandles(underlyingToken, 30),
+      candles15m: this.builder.getCandles(underlyingToken, 15),
+      candles5m: this.builder.getCandles(underlyingToken, 5),
+    }
+  }
+
   private async evaluateSinglePosition(pos: PaperPosition): Promise<void> {
     try {
       const symbol = extractUnderlyingSymbol(pos.symbol)
-
-      const [macro, underlyingToken] = await Promise.all([
-        getMacroCandles(symbol, this.kc),
-        getInstrumentToken(this.kc, symbol),
-      ])
-
-      if (underlyingToken) {
-        await this.builder.seedFromKite(this.kc, underlyingToken)
-      }
+      const injectedCandles = await this.resolvePositionInjectedCandles(symbol)
 
       const { decision, marketData, agentType } = await evaluatePosition(
         this.kc,
         symbol,
         pos,
-        {
-          candles1d: macro.candles1d,
-          candles1h: macro.candles1h,
-          candles30m: this.builder.getCandles(underlyingToken || 0, 30),
-          candles15m: this.builder.getCandles(underlyingToken || 0, 15),
-          candles5m: this.builder.getCandles(underlyingToken || 0, 5),
-        },
+        injectedCandles,
         this.userId
       )
 

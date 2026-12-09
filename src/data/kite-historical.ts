@@ -3,14 +3,33 @@ import type { Connect as KiteConnect } from "kiteconnect"
 import type { Candle } from "../types/analysis.js"
 import { kiteHistoricalCoordinator, resolveKiteCandleTtlMs } from "./kite-historical-cache.js"
 
+const MS_PER_DAY = 24 * 60 * 60 * 1000
+
+/**
+ * Formats a Date into Kite's expected IST timestamp string (`YYYY-MM-DD HH:mm:ss`).
+ */
+export function formatKiteIstTimestamp(date: Date): string {
+  return new Intl.DateTimeFormat('en-ZA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  })
+    .format(date)
+    .replace(/\//g, '-')
+    .replace(',', '')
+}
+
 function getYesterdayTradingDate(): string {
-  const yesterday = new Date()
-  yesterday.setDate(yesterday.getDate() - 1)
-
-  if (yesterday.getDay() === 0) yesterday.setDate(yesterday.getDate() - 2) // Sunday -> Friday
-  if (yesterday.getDay() === 6) yesterday.setDate(yesterday.getDate() - 1) // Saturday -> Friday
-
-  return yesterday.toISOString().split("T")[0]!
+  const candidate = new Date(Date.now() - MS_PER_DAY)
+  const weekday = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Kolkata', weekday: 'short' }).format(candidate)
+  const offsetDays = weekday === 'Sun' ? 2 : weekday === 'Sat' ? 1 : 0
+  const tradingDay = new Date(candidate.getTime() - offsetDays * MS_PER_DAY)
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(tradingDay)
 }
 
 /**
@@ -54,8 +73,8 @@ export async function getIntradayBaseline(
   const from = new Date(now)
   from.setDate(from.getDate() - days)
 
-  const fromStr = from.toISOString().replace("T", " ").split(".")[0]!
-  const toStr = now.toISOString().replace("T", " ").split(".")[0]!
+  const fromStr = formatKiteIstTimestamp(from)
+  const toStr = formatKiteIstTimestamp(now)
 
   const cacheKey = `baseline:${token}:${interval}:${days}`
   const ttlMs = resolveKiteCandleTtlMs(interval)
@@ -63,14 +82,16 @@ export async function getIntradayBaseline(
   try {
     return await kiteHistoricalCoordinator.getOrFetch(cacheKey, ttlMs, async () => {
       const data = await kc.getHistoricalData(token.toString(), interval, fromStr, toStr)
-      return data.map((d: any) => ({
-        time: new Date(d.date).getTime() / 1000,
-        open: d.open,
-        high: d.high,
-        low: d.low,
-        close: d.close,
-        volume: d.volume,
-      }))
+      return data
+        .map((d: any) => ({
+          time: new Date(d.date).getTime() / 1000,
+          open: d.open,
+          high: d.high,
+          low: d.low,
+          close: d.close,
+          volume: d.volume,
+        }))
+        .filter((candle) => Number.isFinite(candle.time))
     })
   } catch (err) {
     console.error(`[Historical] Failed to fetch baseline candles for token ${token}:`, err)
