@@ -480,7 +480,7 @@ describe('Stock Option Enhancements: 4 Active Positions, Ratchets & Stagnation',
     expect(ratchet?.targetSl).toBeCloseTo(110.5, 2)
   })
 
-  it('triggers stagnation cutoff for stock options held >30m with <4% gain', async () => {
+  it('triggers stagnation cutoff for stock options held >20m with <4% gain', async () => {
     await paperTrader.placeOrder({
       symbol: 'STAGNANT26NOV100CE',
       token: 777001,
@@ -499,13 +499,13 @@ describe('Stock Option Enhancements: 4 Active Positions, Ratchets & Stagnation',
     const pos = paperTrader.getAllPositions().find((p) => p.symbol === 'STAGNANT26NOV100CE')
     expect(pos).toBeDefined()
 
-    // Simulate 20 minutes passed -> NOT stagnant yet (< 30m)
-    pos!.timestamp = new Date(Date.now() - 20 * 60 * 1000)
+    // Simulate 10 minutes passed -> NOT stagnant yet (< 20m)
+    pos!.timestamp = new Date(Date.now() - 10 * 60 * 1000)
     await paperTrader.updatePrice(777001, 101.5)
     expect(paperTrader.getAllPositions().find((p) => p.symbol === 'STAGNANT26NOV100CE')).toBeDefined()
 
-    // Simulate 35 minutes passed -> stagnant cutoff triggered (> 30m with < 4% gain)
-    pos!.timestamp = new Date(Date.now() - 35 * 60 * 1000)
+    // Simulate 25 minutes passed -> stagnant cutoff triggered (> 20m with < 4% gain)
+    pos!.timestamp = new Date(Date.now() - 25 * 60 * 1000)
 
     const notifications: any[] = []
     paperTrader.on('notification', (n) => notifications.push(n))
@@ -520,7 +520,7 @@ describe('Stock Option Enhancements: 4 Active Positions, Ratchets & Stagnation',
     expect(cutoffNotif).toBeDefined()
   })
 
-  it('enforces 20% stop-loss floor on stock options', async () => {
+  it('enforces 18% stop-loss floor on stock options', async () => {
     await paperTrader.placeOrder({
       symbol: 'BHARTI26NOV2100CE',
       token: 888001,
@@ -538,8 +538,8 @@ describe('Stock Option Enhancements: 4 Active Positions, Ratchets & Stagnation',
 
     const pos = paperTrader.getAllPositions().find((p) => p.symbol === 'BHARTI26NOV2100CE')
     expect(pos).toBeDefined()
-    // 50 * (1 - 0.20) = 40.00
-    expect(pos?.aiStopLoss).toBe(40.0)
+    // 50 * (1 - 0.18) = 41.00
+    expect(pos?.aiStopLoss).toBe(41.0)
   })
 
   it('records partial exit on T1 without closing trade in database', async () => {

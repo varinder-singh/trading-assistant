@@ -55,7 +55,7 @@ export class TradeAnalysisService {
       throw new Error('No 15-minute candles found.')
     }
 
-    const { tf1h, tf30m, tf15m, tf5m } = analyzeMultiTimeframe(
+    const { tf1h, tf30m, tf15m, tf5m, waveBundle } = analyzeMultiTimeframe(
       candles.candles1h,
       candles.candles30m || [],
       candles.candles15m,
@@ -114,6 +114,7 @@ export class TradeAnalysisService {
       mode,
       time: new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false }),
       ...(gtiScore && gtiScore.confidence > 0 ? { gtiScore } : {}),
+      ...(waveBundle ? { waveBundle } : {}),
     }
 
     const activeAgent = await this.resolveActiveAgent(marketContext, userId)
@@ -373,7 +374,7 @@ export class TradeAnalysisService {
 
     const [candles, vix, kiteData] = await this.fetchPositionEvalInputs(kc, underlying, injectedCandles)
 
-    const { tf1h, tf30m, tf15m, tf5m } = analyzeMultiTimeframe(
+    const { tf1h, tf30m, tf15m, tf5m, waveBundle } = analyzeMultiTimeframe(
       candles.candles1h,
       candles.candles30m || [],
       candles.candles15m,
@@ -394,6 +395,7 @@ export class TradeAnalysisService {
       vix,
       time: new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false }),
       mode: 'intraday',
+      ...(waveBundle ? { waveBundle } : {}),
     }
 
     const agentType = await this.resolvePositionAgentType(openPosition, marketData, userId)

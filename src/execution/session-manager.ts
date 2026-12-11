@@ -842,7 +842,11 @@ export class UserSession extends EventEmitter {
         priorityScore: candidate.priorityScore,
         status: 'PENDING',
         tradingDate,
-        metadata: { isFnoListed: candidate.isFnoListed, direction: candidate.direction },
+        metadata: {
+          isFnoListed: candidate.isFnoListed,
+          direction: candidate.direction,
+          triggerMode: candidate.triggerMode ?? 'BREAKOUT',
+        },
       })
       candidate.id = alertId
 
@@ -850,14 +854,21 @@ export class UserSession extends EventEmitter {
 
       analysisQueue.enqueue(candidate, this.userId, async (cand, uId) => {
         try {
-          const result = await equityAnalysisService.analyzeCandidate(this.kc, cand.symbol, {
-            stockOptionPreference: profile?.stockOptionPreference || 'PREFER_OPTIONS_IF_LISTED',
-            equityHoldingMode: (profile?.equityHoldingMode as 'MIS' | 'CNC') || 'MIS',
-            equityCapital: parseOptionalPositiveNumber(profile?.equityCapital),
-            equityRiskPerTrade: parseOptionalPositiveNumber(profile?.equityRiskPerTrade),
-            stockOptionsCapital: parseOptionalPositiveNumber(profile?.stockOptionsCapital),
-            stockOptionsRiskPerTrade: parseOptionalPositiveNumber(profile?.stockOptionsRiskPerTrade),
-          })
+          const result = await equityAnalysisService.analyzeCandidate(
+            this.kc,
+            cand.symbol,
+            {
+              stockOptionPreference: profile?.stockOptionPreference || 'PREFER_OPTIONS_IF_LISTED',
+              equityHoldingMode: (profile?.equityHoldingMode as 'MIS' | 'CNC') || 'MIS',
+              equityCapital: parseOptionalPositiveNumber(profile?.equityCapital),
+              equityRiskPerTrade: parseOptionalPositiveNumber(profile?.equityRiskPerTrade),
+              stockOptionsCapital: parseOptionalPositiveNumber(profile?.stockOptionsCapital),
+              stockOptionsRiskPerTrade: parseOptionalPositiveNumber(profile?.stockOptionsRiskPerTrade),
+            },
+            cand.triggerMode || cand.wave2Context
+              ? { triggerMode: cand.triggerMode, wave2Context: cand.wave2Context }
+              : undefined
+          )
 
           const isDirectionalDecision = result.decision.decision === 'BUY' || result.decision.decision === 'SELL'
           const hasActionableDecision = isDirectionalDecision && result.decision.action !== 'NONE'

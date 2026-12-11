@@ -3,6 +3,7 @@ import { MarketRegistry } from '../../../markets/registry.js'
 import type { IMarketSession, MarketId } from '../../../markets/types.js'
 import { PeerCredenceRegistry } from '../core/contracts.js'
 import { downsampleNumbers, toTimeframeSlice } from '../core/mediator.js'
+import { evaluateArmCOption1Blocks, extractWaveBundleFromInput } from '../core/wave-guardrails.js'
 import {
   auditEntryStructureProximity,
   isTrappedAboveSupport,
@@ -11,6 +12,7 @@ import {
   resolveIstMinuteOfDay,
 } from '../core/structure-entry-audit.js'
 import type { AgentMessage, CitedIndicatorMap, ConflictMatrix } from '../core/types.js'
+import type { Wave2CandidatePayload } from '../../../types/analysis.js'
 import {
   DEFAULT_CASH_EQUITY_POLICY,
   type CashEquityAction,
@@ -145,30 +147,45 @@ export class CashEquityBlackboardScoper {
 
     const metrics = this.extractGateMetrics(input, market.id)
     const blocks = this.evaluateDirectionalBlocks(metrics)
-    const allowLong = blocks.longBlocks.length === 0
-    const allowShort = blocks.shortBlocks.length === 0
+    const waveBundle = extractWaveBundleFromInput(input)
+    const triggerMode = input.triggerMode === 'WAVE2_PULLBACK' ? 'WAVE2_PULLBACK' : 'BREAKOUT'
+    const sessionTime = typeof input.time === 'string' ? input.time : market.formatLocalTime()
+    const armC = waveBundle
+      ? evaluateArmCOption1Blocks(waveBundle, {
+          triggerMode,
+          sessionTime,
+          allowMorningWave2Counter60Advisory: true,
+        })
+      : null
+
+    const longBlocks = [...blocks.longBlocks, ...(armC?.blockLongReasons ?? [])]
+    const shortBlocks = [...blocks.shortBlocks, ...(armC?.blockShortReasons ?? [])]
+    const allowLong = longBlocks.length === 0
+    const allowShort = shortBlocks.length === 0
     const allowedActions: readonly CashEquityAction[] = Object.freeze([
       ...(allowLong ? (['BUY_EQUITY'] as const) : []),
       ...(allowShort ? (['SELL_EQUITY'] as const) : []),
       'NONE' as const,
     ])
 
-    const cautionNotes =
-      vixCurrent >= volConfig.elevatedThreshold
-        ? Object.freeze([`${volConfig.name} (${vixCurrent.toFixed(2)}) is elevated; tighten equity sizing`])
-        : Object.freeze([])
+    const cautionNotes = Object.freeze([
+      ...(vixCurrent >= volConfig.elevatedThreshold
+        ? [`${volConfig.name} (${vixCurrent.toFixed(2)}) is elevated; tighten equity sizing`]
+        : []),
+      ...(armC?.advisoryNotes ?? []),
+    ])
 
     return Object.freeze({
       isBlocked: allowedActions.length === 1 && allowedActions[0] === 'NONE',
-      blockReasons: Object.freeze([...blocks.longBlocks, ...blocks.shortBlocks]),
+      blockReasons: Object.freeze([...longBlocks, ...shortBlocks]),
       allowedActions,
       longGate: Object.freeze({
         permitted: allowLong,
-        reason: allowLong ? null : blocks.longBlocks.join('; '),
+        reason: allowLong ? null : longBlocks.join('; '),
       }),
       shortGate: Object.freeze({
         permitted: allowShort,
-        reason: allowShort ? null : blocks.shortBlocks.join('; '),
+        reason: allowShort ? null : shortBlocks.join('; '),
       }),
       cautionNotes,
     })
@@ -181,6 +198,17 @@ export class CashEquityBlackboardScoper {
     const dailyContext = this.buildDailyContext(input.dailyContext)
     const microstructure = this.buildMicrostructure(input, tf15m.price, tf15m.vwap)
     const liveTrigger = this.buildLiveTrigger(input.liveContext, tf15m.price)
+    const waveBundle = extractWaveBundleFromInput(input) ?? undefined
+    const triggerMode: 'BREAKOUT' | 'WAVE2_PULLBACK' | undefined =
+      input.triggerMode === 'WAVE2_PULLBACK'
+        ? 'WAVE2_PULLBACK'
+        : input.triggerMode === 'BREAKOUT'
+          ? 'BREAKOUT'
+          : undefined
+    const wave2Context =
+      input.wave2Context && typeof input.wave2Context === 'object'
+        ? (input.wave2Context as Wave2CandidatePayload)
+        : undefined
 
     return Object.freeze({
       symbol: String(input.symbol || 'UNKNOWN'),
@@ -194,6 +222,9 @@ export class CashEquityBlackboardScoper {
       tf5m: toTimeframeSlice(asRecord(input.tf5m || input.tf15m), '5m'),
       dailyContext,
       microstructure,
+      ...(waveBundle ? { waveBundle } : {}),
+      ...(triggerMode ? { triggerMode } : {}),
+      ...(wave2Context ? { wave2Context } : {}),
       ...(liveTrigger ? { liveTrigger } : {}),
       omittedContextManifest: Object.freeze([
         'raw_ohlcv_candles_stripped (use timeframe indicators)',

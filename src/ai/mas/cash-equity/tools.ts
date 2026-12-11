@@ -1,6 +1,8 @@
 import type { AISuccessResponse, LLMToolDefinition } from '../../types.js'
+import type { CompactWaveTelemetryBundle } from '../../../types/analysis.js'
 import { evaluateSessionHorizon } from '../core/mediator.js'
 import { auditEntryStructureProximity } from '../core/structure-entry-audit.js'
+import { computeGuardianWaveTrailGuidance, evaluateArmCOption1Blocks } from '../core/wave-guardrails.js'
 import type { CashEquityVerifier } from './blackboard.js'
 import {
   DEFAULT_CASH_EQUITY_POLICY,
@@ -224,6 +226,34 @@ export class CashEquityToolRegistry {
         },
       },
       {
+        name: 'inspectEquityWaveConfluence',
+        description:
+          'Returns compressed 60m/15m/5m Wave+Fib+RSI V2 confluence telemetry, Golden Zone pullback context, and Arm C guardrail flags.',
+        parameters: { type: 'object', properties: {} },
+        execute: () => {
+          const waveBundle = blackboard.waveBundle ?? blackboard.structureSlice.waveBundle
+          const triggerMode = blackboard.triggerMode ?? blackboard.structureSlice.triggerMode ?? 'BREAKOUT'
+          const wave2Context = blackboard.wave2Context ?? blackboard.structureSlice.wave2Context ?? null
+          if (!waveBundle) {
+            return {
+              available: false,
+              triggerMode,
+              wave2Context,
+              message: 'MTF Wave+Fib+RSI V2 telemetry unavailable; use swing/VWAP confluence instead.',
+            }
+          }
+          return {
+            available: true,
+            triggerMode,
+            wave2Context,
+            tf15m: waveBundle.tf15m,
+            tf60m: waveBundle.tf1h,
+            tf5m: waveBundle.tf5m,
+            armCGuardrails: waveBundle.armCGuardrails,
+          }
+        },
+      },
+      {
         name: 'inspectEquityMicrostructure',
         description:
           'Returns real-time tape microstructure: 5m volume surge ratio, Order Book Imbalance (OBI), day change %, and rolling 1m volume buckets.',
@@ -391,6 +421,49 @@ export class CashEquityToolRegistry {
           }
         },
       },
+      {
+        name: 'auditEquityWaveGuardrails',
+        description:
+          'Audits Arm C Wave+Fib+RSI V2 rules for Cash Equity (including morning 09:45-11:30 Wave 2 pullback counter-60m advisory exception).',
+        parameters: {
+          type: 'object',
+          properties: {
+            proposedAction: {
+              type: 'string',
+              enum: ['BUY_EQUITY', 'SELL_EQUITY'],
+              description: 'Proposed cash equity direction',
+            },
+          },
+          required: ['proposedAction'],
+        },
+        execute: (args) => {
+          const action = String(args.proposedAction || 'BUY_EQUITY').toUpperCase()
+          const waveBundle = blackboard.waveBundle ?? blackboard.structureSlice.waveBundle
+          if (!waveBundle) {
+            return {
+              available: false,
+              proposedAction: action,
+              blocked: false,
+              blockReasons: [],
+              advisoryNotes: ['Wave+Fib+RSI V2 telemetry unavailable on this input.'],
+            }
+          }
+          const evalRes = evaluateArmCOption1Blocks(waveBundle, {
+            triggerMode: blackboard.triggerMode ?? blackboard.structureSlice.triggerMode,
+            sessionTime: blackboard.structureSlice.sessionTime,
+            allowMorningWave2Counter60Advisory: true,
+          })
+          const blockReasons = action === 'SELL_EQUITY' ? evalRes.blockShortReasons : evalRes.blockLongReasons
+          return {
+            available: true,
+            proposedAction: action,
+            blocked: blockReasons.length > 0,
+            blockReasons,
+            advisoryNotes: evalRes.advisoryNotes,
+            armCGuardrails: waveBundle.armCGuardrails,
+          }
+        },
+      },
     ]
   }
 
@@ -543,6 +616,8 @@ export class CashEquityToolRegistry {
               : isShort
                 ? candidateSl <= currentSl
                 : candidateSl >= currentSl
+          const waveBundle = (params.marketData.waveBundle as CompactWaveTelemetryBundle | undefined) ?? null
+          const waveTrailGuidance = computeGuardianWaveTrailGuidance(waveBundle, gainPct / 100)
 
           return {
             symbol: String(params.openPosition.symbol || ''),
@@ -557,6 +632,7 @@ export class CashEquityToolRegistry {
             currentStopLoss: currentSl || null,
             candidateSlMonotonic: isMonotonic,
             priorChecksCount: params.history.length,
+            waveTrailGuidance,
           }
         },
       },

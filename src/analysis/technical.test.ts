@@ -12,6 +12,7 @@ vi.mock('../indicators/vwap.js', () => ({
 
 vi.mock('../indicators/rsi.js', () => ({
   calculateRSI: vi.fn(() => 70),
+  calculateRsiSeries: vi.fn((candles: unknown[]) => candles.map(() => 70)),
 }))
 
 describe('analyzeTechnical', () => {

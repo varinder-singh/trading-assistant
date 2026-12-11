@@ -25,6 +25,7 @@ import { computeTieredTargets, computeEquityTieredTargets } from './tier-calcula
 import { isClosingBellFilterActive, isMarketOpen } from '../utils/market-hours.js'
 import {
   getCalendarDaysToExpiry,
+  getAssetMaxPremiumRiskPct,
   getExpiryRiskProfile,
   getOptionType,
   getPremiumStopFloor,
@@ -36,6 +37,7 @@ import {
   EQUITY_PROFIT_RATCHET_TIERS,
   PEAK_PROFIT_RATCHET_TIERS,
   STOCK_OPTION_PROFIT_RATCHET_TIERS,
+  STOCK_OPTION_MAX_PREMIUM_RISK_PCT,
   type ExpiryRiskProfile,
 } from './expiry-risk-profile.js'
 
@@ -1551,7 +1553,7 @@ export class PaperTrader extends EventEmitter {
     }
 
     if (order.context?.assetClass === 'STOCK_OPTION') {
-      const optionRiskPct = Number(process.env.STOCK_OPTION_RISK_PCT || 0.2)
+      const optionRiskPct = Number(process.env.STOCK_OPTION_RISK_PCT || STOCK_OPTION_MAX_PREMIUM_RISK_PCT)
       return {
         ...order.context,
         aiStopLoss: Number((fillPrice * (1 - optionRiskPct)).toFixed(2)),
@@ -1745,15 +1747,15 @@ export class PaperTrader extends EventEmitter {
   }
 
   private enforcePremiumStopFloor(pos: PaperPosition): void {
+    const profile = this.getRiskProfile(pos)
     if (pos.assetClass === 'STOCK_OPTION') {
-      const optionRiskPct = Number(process.env.STOCK_OPTION_RISK_PCT || 0.2)
+      const optionRiskPct = getAssetMaxPremiumRiskPct(pos.assetClass, profile)
       const stockOptionFloor = Number((pos.avgEntryPrice * (1 - optionRiskPct)).toFixed(2))
       if (pos.aiStopLoss !== undefined && pos.aiStopLoss >= stockOptionFloor) return
       pos.aiStopLoss = stockOptionFloor
       return
     }
 
-    const profile = this.getRiskProfile(pos)
     const premiumFloor = getPremiumStopFloor(pos.avgEntryPrice, profile)
     if (pos.aiStopLoss !== undefined && pos.aiStopLoss >= premiumFloor) return
 
@@ -1819,7 +1821,7 @@ export class PaperTrader extends EventEmitter {
   private isOptionStagnant(pos: PaperPosition, price: number): boolean {
     if (pos.assetClass !== 'STOCK_OPTION') return false
     const holdMs = Date.now() - pos.timestamp.getTime()
-    const maxHoldMs = Number(process.env.OPTION_STAGNATION_HOLD_MINS || 30) * 60 * 1000
+    const maxHoldMs = Number(process.env.OPTION_STAGNATION_HOLD_MINS || 20) * 60 * 1000
     if (holdMs < maxHoldMs) return false
     const gainPct = (price - pos.avgEntryPrice) / pos.avgEntryPrice
     return gainPct < 0.04

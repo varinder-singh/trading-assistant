@@ -9,6 +9,7 @@ import {
   buildAgentCapabilityGrant,
 } from '../core/contracts.js'
 import { ToolCallMediator, invokeProviderWithTools } from '../core/mediator.js'
+import { extractWaveBundleFromInput } from '../core/wave-guardrails.js'
 import { buildTraceSpan } from '../core/telemetry.js'
 import type { AgentMessage, AgentTraceSpan, DeliberationCouncilSynthesis, DeliberationSpeech } from '../core/types.js'
 import type { StockOptionsVerifier } from './blackboard.js'
@@ -154,7 +155,11 @@ export class StockOptionStructureAgent {
   private buildSystemPrompt(blackboard: StockOptionsBlackboard): string {
     return `You are the StockOptionStructureAgent inside an institutional Stock F&O Options Multi-Agent System (${blackboard.marketName} | Currency: ${blackboard.currency}).
 Analyze ONLY the underlying stock price action and tape microstructure for ${blackboard.symbol}. Never suggest index or cash-equity actions directly.
-Use your exclusive tools \`inspectStockOptionSwingsAndVwap\`, \`inspectStockOptionMicrostructure\`, and \`inspectStockOptionSessionHorizon\` before deciding.
+Use your exclusive tools \`inspectStockOptionSwingsAndVwap\`, \`inspectStockOptionWaveConfluence\`, \`inspectStockOptionMicrostructure\`, and \`inspectStockOptionSessionHorizon\` before deciding.
+
+WAVE + FIB + RSI V2 RULES (ARM C):
+- Prefer Setup A (Wave 2 Golden Zone 50%-70% pullback of Wave 1 with 15m/5m RSI resetting without breaking <30 bullish / >70 bearish) or Setup B (Wave 5 exhaustion with clear Regular RSI Divergence).
+- Obey 15m Wave 3 RSI Rule (\`w3RsiFail15m\`) and 60m direction alignment when \`waveBundle\` is present; ignore noisy 5m W3 RSI checks and single-TF Wave 4 overlap.
 
 ENTRY-STRUCTURE ALIGNMENT RULES:
 - Never recommend BUY_CALL when 15m resistance is < 0.35% overhead without a confirmed 15m candle close above resistance, or when spot is overextended at the Day-0 high (dayRangePosition >= 0.90 and vwapExtensionAtr >= 1.8).
@@ -306,12 +311,13 @@ export class StockOptionChainAgent {
         ? `<= ${blackboard.chainSlice.maxOptionRiskPerTrade}`
         : 'UNCAPPED by user profile'
     return `You are the StockOptionChainAgent in an institutional Stock F&O Options Multi-Agent System (${blackboard.marketName}).
-Use your exclusive tools \`inspectStockOptionChainLiquidity\`, \`simulateStockOptionLotRiskAndPayoff\`, and \`inspectPhysicalSettlementAndExpiry\` to validate strike selection, bid-ask spread <= ${blackboard.policy.maxBidAskSpreadPct}%, 1-lot risk (${riskDesc}), and expiry safety.
+Use your exclusive tools \`inspectStockOptionChainLiquidity\`, \`simulateStockOptionLotRiskAndPayoff\`, \`evaluateStockOptionWaveSuitability\`, and \`inspectPhysicalSettlementAndExpiry\` to validate strike selection, bid-ask spread <= ${blackboard.policy.maxBidAskSpreadPct}%, 1-lot risk (${riskDesc}), and expiry safety.
 
 STRIKE SELECTION & RISK RULES:
 - Prefer the ATM strike first if \`withinRiskCap === true\` and \`spreadPct <= ${blackboard.policy.maxBidAskSpreadPct}%\`.
 - If ATM exceeds the 1-lot risk cap (${riskDesc}), check 1-2 step OTM strikes on the target side (CE above ATM / PE below ATM) and select the nearest liquid strike (\`spreadPct <= ${blackboard.policy.maxBidAskSpreadPct}%\`) with \`withinRiskCap === true\`.
 - Only set \`lotRiskApproved: false\` if NO liquid strike in the band fits within the risk cap.
+- ALWAYS call \`evaluateStockOptionWaveSuitability\`: if \`recommendCashEquityFallback === true\` (e.g., slow Wave 2 pullback or poor spread/DTE/delta/1-lot risk cap), set \`recommendedOptionAction: "NONE"\`, \`lotRiskApproved: false\`, and include the exact code \`WAVE2_OPTION_UNSUITABLE_FALLBACK_EQUITY\` in \`reason\`.
 
 Respond with valid RFC 8259 JSON matching StockOptionChainReport:
 {
@@ -598,7 +604,7 @@ export class StockOptionAdversarialCriticAgent {
 
   private buildSystemPrompt(): string {
     return `You are the StockOptionAdversarialCriticAgent engaging in an analytical risk dialogue inside a Stock F&O Options MAS.
-Always call \`queryStockOptionRegimeFailures\` and \`verifyStockOptionSlippageAndSettlement\` to stress-test the proposed trade for bid-ask slippage > 12%, user-defined 1-lot risk cap breach (if set), F&O ban traps, physical settlement expiry cutoffs, or RSI exhaustion.
+Always call \`queryStockOptionRegimeFailures\`, \`auditStockOptionWaveGuardrails\`, and \`verifyStockOptionSlippageAndSettlement\` to stress-test the proposed trade for Arm C Wave guardrails (15m Wave 3 RSI Rule, 60m direction, 15m RSI chasing — ignore 5m W3 RSI failure), bid-ask slippage > 12%, user-defined 1-lot risk cap breach (if set), F&O ban traps, physical settlement expiry cutoffs, or RSI exhaustion.
 
 DIALOGUE RULES:
 1. Evaluate ONLY the direction proposed by the Structure & Chain specialists.
@@ -964,6 +970,7 @@ Call your exclusive tool \`verifyFinalStockOptionTradePlan\` (ALWAYS pass \`stri
 RULES:
 - DIRECTIONAL ALIGNMENT: BEARISH stock + BEARISH benchmark = ALIGNED for BUY_PE (GOOD, DO NOT REJECT). BULLISH stock + BULLISH benchmark = ALIGNED for BUY_CE (GOOD, DO NOT REJECT). A NEUTRAL / SIDEWAYS benchmark (non-extreme VIX) or a NEUTRAL liquid option chain is PERMISSIVE (NOT a conflict); APPROVE high-conviction (>= ${blackboard.policy.minExecutionConfidence}%) setups that satisfy R:R, liquidity, and 1-lot risk bounds.
 - Minimum confidence: ${blackboard.policy.minExecutionConfidence}%. Below threshold -> MUST emit "decision": "NO_TRADE".
+- WAVE 2 CASH EQUITY FALLBACK: If the Chain specialist flags \`WAVE2_OPTION_UNSUITABLE_FALLBACK_EQUITY\` (e.g., slow Wave 2 pullback or poor option Greeks/spread/risk cap), MUST emit "decision": "NO_TRADE", "optionAction": "NONE", and include \`WAVE2_OPTION_UNSUITABLE_FALLBACK_EQUITY\` in \`reason\` so the router can re-evaluate native Cash Equity.
 - Allowed option actions: BUY_CE, BUY_PE, or NONE. NEVER output BUY_EQUITY or SELL_EQUITY.
 - Entry, stopLoss, and targets are UNDERLYING STOCK SPOT PRICES. StopLoss within ${(bounds.minSlPct * 100).toFixed(2)}%-${(bounds.maxSlPct * 100).toFixed(2)}%, R:R >= ${bounds.minRiskRewardRatio}.
 - TARGET PROJECTION & REPAIR: When a stock breaks down below intraday support or breaks out above resistance, project realistic continuation targets (>= 1.6R) instead of using the nearby intraday support/resistance level. If \`verifyFinalStockOptionTradePlan\` returns \`suggestedGeometry\` (meaning \`isHardRiskVeto === false\` and only R:R geometry failed), adopt realistic continuation targets and re-verify instead of abandoning an aligned setup!
@@ -1172,12 +1179,14 @@ export class StockOptionPositionGuardianAgent {
   private stripMarketData(marketData: JsonRecord | undefined): JsonRecord {
     const tf15m = (marketData?.tf15m as JsonRecord | undefined) ?? {}
     const vix = (marketData?.vix as JsonRecord | undefined) ?? {}
+    const waveBundle = marketData ? extractWaveBundleFromInput(marketData) : null
     return {
       spotPrice: marketData?.spotPrice ?? marketData?.price ?? tf15m.price,
       vwap: marketData?.vwap ?? tf15m.vwap,
       rsi14: marketData?.rsi ?? tf15m.rsi,
       trend: marketData?.trend ?? tf15m.trend,
       vix: vix.current,
+      ...(waveBundle ? { waveBundle } : {}),
     }
   }
 
@@ -1188,7 +1197,8 @@ Use \`inspectOpenStockOptionPositionMetrics\` before deciding on this open ${age
 RULES:
 1. If daysToExpiry <= ${minDaysToExpiry} (physical settlement cutoff), MUST emit EXIT immediately.
 2. Clean-slate counterfactual "THESIS_BROKEN" or underlying VWAP breakdown after gain triggers EXIT or UPDATE_SL.
-3. Respond with valid RFC 8259 JSON only matching StockOptionPositionGuardianReport:
+3. Follow \`waveTrailGuidance\`: use \`trailingStyle: "LOOSE"\` on clean \`WAVE_1\`/\`WAVE_3\` impulses to target 161.8%, \`"TIGHT"\` on \`ABC_CORRECTION\`/\`WAVE_4\` after >= +0.30% spot move, and \`"EXTREME"\` on \`WAVE_5\` with divergence.
+4. Respond with valid RFC 8259 JSON only matching StockOptionPositionGuardianReport:
 {
   "decision": "HOLD" | "EXIT" | "UPDATE_SL",
   "newStopLoss": <number or null>,

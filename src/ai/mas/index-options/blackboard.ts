@@ -2,6 +2,7 @@ import type { AIOptionAction, AISentimentResponse, TradingAgentType } from '../.
 import type { GTIScore, OpeningRange, VolumeProfile } from '../../../types/analysis.js'
 import { PeerCredenceRegistry } from '../core/contracts.js'
 import { downsampleNumbers, toTimeframeSlice } from '../core/mediator.js'
+import { extractWaveBundleFromInput } from '../core/wave-guardrails.js'
 import type { AgentMessage, CitedIndicatorMap, ConflictMatrix } from '../core/types.js'
 import {
   DEFAULT_INDEX_OPTIONS_POLICY,
@@ -179,6 +180,7 @@ export class IndexOptionsBlackboardScoper {
     const dailyContext = this.buildDailyContextSlice(input.dailyContext)
     const reversal = asRecord(input.reversalScore)
     const liveTrigger = this.buildLiveTriggerSlice(input.liveContext, input.tf15m)
+    const waveBundle = extractWaveBundleFromInput(input) ?? undefined
 
     return Object.freeze({
       symbol: String(input.symbol || 'NIFTY'),
@@ -193,6 +195,7 @@ export class IndexOptionsBlackboardScoper {
         bullish: Number(reversal.bullish ?? 0),
         bearish: Number(reversal.bearish ?? 0),
       }),
+      ...(waveBundle ? { waveBundle } : {}),
       ...(liveTrigger ? { liveTrigger } : {}),
       omittedContextManifest: Object.freeze([
         'raw_ohlcv_candles_stripped (use timeframe indicators)',

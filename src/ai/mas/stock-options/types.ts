@@ -1,6 +1,6 @@
 import type { AIMarketActivitySetup, AISentimentResponse, AISuccessResponse, TradingAgentType } from '../../types.js'
 import type { MarketId } from '../../../markets/types.js'
-import type { SwingPoint } from '../../../types/analysis.js'
+import type { CompactWaveTelemetryBundle, SwingPoint, Wave2CandidatePayload } from '../../../types/analysis.js'
 import type {
   AgentMessage,
   AgentTraceSpan,
@@ -51,7 +51,7 @@ export const DEFAULT_STOCK_OPTIONS_POLICY: StockOptionsPolicyConfig = Object.fre
   nseMinDaysToExpiry: 4,
   defaultMinDaysToExpiry: 1,
   maxBidAskSpreadPct: 12,
-  defaultOptionStopLossPct: 0.2,
+  defaultOptionStopLossPct: 0.18,
   defaultMaxOptionRiskPerTrade: null,
   minRsi15mForPut: 35,
   maxRsi15mForCall: 65,
@@ -78,12 +78,14 @@ export const DEFAULT_STOCK_OPTIONS_POLICY: StockOptionsPolicyConfig = Object.fre
 export const STOCK_OPTIONS_TOOL_GRANTS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   StockOptionStructureAgent: Object.freeze([
     'inspectStockOptionSwingsAndVwap',
+    'inspectStockOptionWaveConfluence',
     'inspectStockOptionMicrostructure',
     'inspectStockOptionSessionHorizon',
   ]),
   StockOptionChainAgent: Object.freeze([
     'inspectStockOptionChainLiquidity',
     'simulateStockOptionLotRiskAndPayoff',
+    'evaluateStockOptionWaveSuitability',
     'inspectPhysicalSettlementAndExpiry',
   ]),
   StockOptionBenchmarkAgent: Object.freeze([
@@ -92,6 +94,7 @@ export const STOCK_OPTIONS_TOOL_GRANTS: Readonly<Record<string, readonly string[
   ]),
   StockOptionAdversarialCriticAgent: Object.freeze([
     'queryStockOptionRegimeFailures',
+    'auditStockOptionWaveGuardrails',
     'verifyStockOptionSlippageAndSettlement',
   ]),
   StockOptionDialecticCouncilAgent: Object.freeze(['auditStockOptionSpecialistAlignment']),
@@ -128,6 +131,9 @@ export interface StockOptionStructureSlice {
     readonly isCompression: boolean
   } | null
   readonly microstructure: StockOptionMicrostructureSnapshot
+  readonly waveBundle?: CompactWaveTelemetryBundle | undefined
+  readonly triggerMode?: 'BREAKOUT' | 'WAVE2_PULLBACK' | undefined
+  readonly wave2Context?: Wave2CandidatePayload | undefined
   readonly liveTrigger?:
     | {
         readonly reason: string
@@ -297,6 +303,9 @@ export interface StockOptionsBlackboard {
   readonly chainSlice: StockOptionChainSlice
   readonly benchmarkSlice: StockOptionBenchmarkSlice
   readonly rawSwingPoints15m: readonly SwingPoint[]
+  readonly waveBundle?: CompactWaveTelemetryBundle | undefined
+  readonly triggerMode?: 'BREAKOUT' | 'WAVE2_PULLBACK' | undefined
+  readonly wave2Context?: Wave2CandidatePayload | undefined
   readonly memoryContextTagged: TaggedValue<string>
   lifecycleState: TaskLifecycleState
   activeAgent: TradingAgentType

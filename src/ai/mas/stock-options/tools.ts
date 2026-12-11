@@ -1,6 +1,8 @@
 import type { AISuccessResponse, LLMToolDefinition } from '../../types.js'
+import type { CompactWaveTelemetryBundle } from '../../../types/analysis.js'
 import { evaluateSessionHorizon } from '../core/mediator.js'
 import { auditEntryStructureProximity } from '../core/structure-entry-audit.js'
+import { computeGuardianWaveTrailGuidance, evaluateArmCOption1Blocks } from '../core/wave-guardrails.js'
 import type { StockOptionsVerifier } from './blackboard.js'
 import {
   DEFAULT_STOCK_OPTIONS_POLICY,
@@ -283,6 +285,34 @@ export class StockOptionsToolRegistry {
         },
       },
       {
+        name: 'inspectStockOptionWaveConfluence',
+        description:
+          'Returns compressed 60m/15m/5m Wave+Fib+RSI V2 confluence telemetry, Golden Zone pullback context, and Arm C flags.',
+        parameters: { type: 'object', properties: {} },
+        execute: () => {
+          const waveBundle = blackboard.waveBundle ?? blackboard.structureSlice.waveBundle
+          const triggerMode = blackboard.triggerMode ?? blackboard.structureSlice.triggerMode ?? 'BREAKOUT'
+          const wave2Context = blackboard.wave2Context ?? blackboard.structureSlice.wave2Context ?? null
+          if (!waveBundle) {
+            return {
+              available: false,
+              triggerMode,
+              wave2Context,
+              message: 'MTF Wave+Fib+RSI V2 telemetry unavailable; use swing/VWAP confluence instead.',
+            }
+          }
+          return {
+            available: true,
+            triggerMode,
+            wave2Context,
+            tf15m: waveBundle.tf15m,
+            tf60m: waveBundle.tf1h,
+            tf5m: waveBundle.tf5m,
+            armCGuardrails: waveBundle.armCGuardrails,
+          }
+        },
+      },
+      {
         name: 'inspectStockOptionMicrostructure',
         description:
           'Returns tape volume surge ratio, Order Book Imbalance (OBI), change %, and downsampled volume buckets.',
@@ -404,6 +434,75 @@ export class StockOptionsToolRegistry {
             estimatedOneLotRisk,
             maxOptionRiskPerTrade: c.maxOptionRiskPerTrade ?? 'UNCAPPED_USER_PROFILE',
             lotRiskApproved: isRiskWithinCap && spreadPct <= blackboard.policy.maxBidAskSpreadPct,
+          }
+        },
+      },
+      {
+        name: 'evaluateStockOptionWaveSuitability',
+        description:
+          'Audits bid-ask spread, DTE, delta band [0.38, 0.72], 1-lot 18% risk cap, and expansion buildup to decide if Wave 2 pullback suits Options or Cash Equity fallback.',
+        parameters: {
+          type: 'object',
+          properties: {
+            optionAction: { type: 'string', enum: ['BUY_CE', 'BUY_PE'], description: 'Proposed option action' },
+            strike: { type: 'number', description: 'Optional strike price' },
+          },
+          required: ['optionAction'],
+        },
+        execute: (args) => {
+          const optType = String(args.optionAction || 'BUY_CE').toUpperCase() === 'BUY_PE' ? 'PE' : 'CE'
+          const c = blackboard.chainSlice
+          const strike = Number(args.strike || c.atmStrike)
+          const matched: StockOptionStrikeRow | undefined =
+            c.focusedRows.find((row) => row.strike === strike && row.type === optType) ??
+            c.focusedRows.find((row) => row.type === optType)
+          const isWave2 = (blackboard.triggerMode ?? blackboard.structureSlice.triggerMode) === 'WAVE2_PULLBACK'
+          const spreadLimit = isWave2 ? Math.min(blackboard.policy.maxBidAskSpreadPct, 1.5) : blackboard.policy.maxBidAskSpreadPct
+          const minDteRequired = isWave2 ? Math.max(5, c.minDaysToExpiry) : c.minDaysToExpiry
+          const spreadPct = matched?.spreadPct ?? 99
+          const premium = matched?.ltp ?? 0
+          const deltaAbs = matched?.delta !== undefined && matched.delta !== null ? Math.abs(matched.delta) : null
+          const oneLotRisk = Number((c.lotSize * premium * c.optionStopLossPct).toFixed(2))
+          const withinRiskCap =
+            c.maxOptionRiskPerTrade === null || (premium > 0 && oneLotRisk <= c.maxOptionRiskPerTrade)
+          const volSurge = blackboard.structureSlice.microstructure.volumeSurgeRatio
+          const hasBuildup = matched ? !String(matched.buildup || '').toUpperCase().includes('NEUTRAL') : false
+          const reasons: string[] = []
+
+          if (!matched || premium <= 0) {
+            reasons.push(`No liquid ${optType} strike with positive LTP found near ${strike}.`)
+          }
+          if (spreadPct > spreadLimit) {
+            reasons.push(`Bid-ask spread ${spreadPct.toFixed(2)}% > ${spreadLimit}% limit.`)
+          }
+          if (c.daysToExpiry < minDteRequired) {
+            reasons.push(`DTE ${c.daysToExpiry.toFixed(1)}d < ${minDteRequired}d required (theta decay risk).`)
+          }
+          if (deltaAbs !== null && deltaAbs > 0 && (deltaAbs < 0.38 || deltaAbs > 0.72)) {
+            reasons.push(`Option |delta|=${deltaAbs.toFixed(2)} outside [0.38, 0.72] target band.`)
+          }
+          if (!withinRiskCap) {
+            reasons.push(`1-lot 18% stop risk (${oneLotRisk}) exceeds maxOptionRiskPerTrade (${c.maxOptionRiskPerTrade}).`)
+          }
+          if (isWave2 && volSurge < 1.2 && !hasBuildup) {
+            reasons.push(`Slow Wave 2 pullback lacks tape expansion (volSurge=${volSurge.toFixed(2)}x, neutral buildup) — high theta bleed risk.`)
+          }
+
+          const suitableForOption = reasons.length === 0 && !c.isNearPhysicalSettlement && !c.isInFnoBan
+          const recommendCashEquityFallback = !suitableForOption && isWave2 && !c.isInFnoBan
+
+          return {
+            suitableForOption,
+            recommendCashEquityFallback,
+            fallbackReasonCode: recommendCashEquityFallback ? 'WAVE2_OPTION_UNSUITABLE_FALLBACK_EQUITY' : null,
+            optionType: optType,
+            strike: matched?.strike ?? strike,
+            spreadPct,
+            daysToExpiry: c.daysToExpiry,
+            deltaAbs,
+            oneLotRisk,
+            withinRiskCap,
+            reasons,
           }
         },
       },
@@ -551,6 +650,45 @@ export class StockOptionsToolRegistry {
               !rsiExhausted &&
               spreadPct <= blackboard.policy.maxBidAskSpreadPct &&
               riskWithinCap,
+          }
+        },
+      },
+      {
+        name: 'auditStockOptionWaveGuardrails',
+        description:
+          'Audits strict Arm C Wave+Fib+RSI V2 entry rules (15m Wave 3 RSI Rule, 60m direction alignment, 15m RSI chasing; ignores 5m noise).',
+        parameters: {
+          type: 'object',
+          properties: {
+            proposedAction: { type: 'string', enum: ['BUY_CE', 'BUY_PE'], description: 'Proposed option direction' },
+          },
+          required: ['proposedAction'],
+        },
+        execute: (args) => {
+          const action = String(args.proposedAction || 'BUY_CE').toUpperCase()
+          const waveBundle = blackboard.waveBundle ?? blackboard.structureSlice.waveBundle
+          if (!waveBundle) {
+            return {
+              available: false,
+              proposedAction: action,
+              blocked: false,
+              blockReasons: [],
+              advisoryNotes: ['Wave+Fib+RSI V2 telemetry unavailable on this input.'],
+            }
+          }
+          const evalRes = evaluateArmCOption1Blocks(waveBundle, {
+            triggerMode: blackboard.triggerMode ?? blackboard.structureSlice.triggerMode,
+            sessionTime: blackboard.structureSlice.sessionTime,
+            allowMorningWave2Counter60Advisory: false,
+          })
+          const blockReasons = action === 'BUY_PE' ? evalRes.blockShortReasons : evalRes.blockLongReasons
+          return {
+            available: true,
+            proposedAction: action,
+            blocked: blockReasons.length > 0,
+            blockReasons,
+            advisoryNotes: evalRes.advisoryNotes,
+            armCGuardrails: waveBundle.armCGuardrails,
           }
         },
       },
@@ -714,6 +852,17 @@ export class StockOptionsToolRegistry {
             spotPrice > 0 && vwap > 0 ? (isPut ? spotPrice > vwap : spotPrice < vwap) : false
           const currentSl = Number(params.openPosition.stopLoss || params.openPosition.aiStopLoss || 0)
           const candidateSl = args.candidateStopLoss !== undefined ? Number(args.candidateStopLoss) : null
+          const underlyingEntry = Number(
+            params.openPosition.underlyingEntryPrice || params.openPosition.entrySpot || params.marketData.spotEntryPrice || 0
+          )
+          const unrealizedSpotMovePct =
+            underlyingEntry > 0 && spotPrice > 0
+              ? Math.max(0, (isPut ? (underlyingEntry - spotPrice) : (spotPrice - underlyingEntry)) / underlyingEntry)
+              : gainPct > 0
+                ? Math.min(0.01, (gainPct / 100) * 0.05)
+                : 0
+          const waveBundle = (params.marketData.waveBundle as CompactWaveTelemetryBundle | undefined) ?? null
+          const waveTrailGuidance = computeGuardianWaveTrailGuidance(waveBundle, unrealizedSpotMovePct)
 
           return {
             symbol: String(params.openPosition.symbol || ''),
@@ -726,6 +875,7 @@ export class StockOptionsToolRegistry {
             currentStopLoss: currentSl || null,
             candidateSlMonotonic: candidateSl === null || currentSl <= 0 ? true : candidateSl >= currentSl,
             priorChecksCount: params.history.length,
+            waveTrailGuidance,
           }
         },
       },

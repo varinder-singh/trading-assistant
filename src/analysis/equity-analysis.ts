@@ -5,7 +5,9 @@ import { LLMService } from '../ai/llm.js'
 import type { VixData } from '../data/vix.js'
 import { CashEquityAnalysisService } from './cash-equity-analysis.js'
 import { StockOptionsAnalysisService } from './stock-options-analysis.js'
+import { STOCK_OPTION_MAX_PREMIUM_RISK_PCT } from '../execution/expiry-risk-profile.js'
 import { resolveAssetRiskBudget } from '../execution/risk-budget.js'
+import type { Wave2CandidatePayload } from '../types/analysis.js'
 
 export interface EquityAnalysisPipelineResult {
   decision: EquityAgentDecision
@@ -50,12 +52,16 @@ export class EquityAnalysisService {
   public async analyzeCandidate(
     kc: KiteConnectInstance,
     symbol: string,
-    userPreferences?: UserEquityPreferences
+    userPreferences?: UserEquityPreferences,
+    triggerMeta?: {
+      triggerMode?: 'BREAKOUT' | 'WAVE2_PULLBACK' | undefined
+      wave2Context?: Wave2CandidatePayload | undefined
+    }
   ): Promise<EquityAnalysisPipelineResult> {
     const s = symbol.toUpperCase().trim()
     const classification = await classifyInstrument(kc, s)
     if (!classification.isFnoListed || userPreferences?.stockOptionPreference === 'EQUITY_ONLY') {
-      return this.cashEquityService.analyzeNseCandidate(kc, s, userPreferences)
+      return this.cashEquityService.analyzeNseCandidate(kc, s, userPreferences, triggerMeta)
     }
 
     const expiryInfo = await this.stockOptionsService.inspectNseNearestOptionExpiry(kc, s)
@@ -80,10 +86,11 @@ export class EquityAnalysisService {
         }
       }
 
-      return this.cashEquityService.analyzeNseCandidate(kc, s, userPreferences)
+      return this.cashEquityService.analyzeNseCandidate(kc, s, userPreferences, triggerMeta)
     }
 
     const stockOptionBudget = resolveAssetRiskBudget(userPreferences, 'STOCK_OPTION')
+    let preloadedChain: Parameters<StockOptionsAnalysisService['analyzeNseCandidate']>[3] = undefined
     if (
       userPreferences?.stockOptionPreference !== 'OPTIONS_ONLY' &&
       stockOptionBudget.maxRiskPerTrade !== null &&
@@ -93,17 +100,32 @@ export class EquityAnalysisService {
         kc,
         s,
         stockOptionBudget.maxRiskPerTrade,
-        Number(process.env.STOCK_OPTION_RISK_PCT || 0.2)
+        Number(process.env.STOCK_OPTION_RISK_PCT || STOCK_OPTION_MAX_PREMIUM_RISK_PCT)
       )
       if (!affordability.hasAffordableStrike) {
-        return this.cashEquityService.analyzeNseCandidate(kc, s, userPreferences)
+        return this.cashEquityService.analyzeNseCandidate(kc, s, userPreferences, triggerMeta)
       }
-      if (affordability.optionChain) {
-        return this.stockOptionsService.analyzeNseCandidate(kc, s, userPreferences, affordability.optionChain)
-      }
+      preloadedChain = affordability.optionChain
     }
 
-    return this.stockOptionsService.analyzeNseCandidate(kc, s, userPreferences)
+    const optionResult = await this.stockOptionsService.analyzeNseCandidate(
+      kc,
+      s,
+      userPreferences,
+      preloadedChain,
+      triggerMeta
+    )
+    const shouldFallbackWave2ToEquity =
+      triggerMeta?.triggerMode === 'WAVE2_PULLBACK' &&
+      userPreferences?.stockOptionPreference !== 'OPTIONS_ONLY' &&
+      optionResult.decision.decision === 'NO_TRADE' &&
+      String(optionResult.decision.reason || '').includes('WAVE2_OPTION_UNSUITABLE_FALLBACK_EQUITY')
+
+    if (shouldFallbackWave2ToEquity) {
+      return this.cashEquityService.analyzeNseCandidate(kc, s, userPreferences, triggerMeta)
+    }
+
+    return optionResult
   }
 
   /**

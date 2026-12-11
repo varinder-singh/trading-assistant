@@ -34,6 +34,112 @@ export interface SwingPoint {
   type: 'HIGH' | 'LOW'
   price: number
   time: number
+  rsi14?: number
+}
+
+export interface SwingPointWithRsi extends SwingPoint {
+  readonly rsi14: number
+}
+
+export interface WaveFibMap {
+  readonly impulseDirection: 'BULLISH' | 'BEARISH' | 'NEUTRAL'
+  readonly w0Origin: number | null
+  readonly w1End: number | null
+  readonly w2End: number | null
+  readonly w3End: number | null
+  readonly w4End: number | null
+  readonly fib236: number | null
+  readonly fib382: number | null
+  readonly fib500: number | null
+  readonly fib618: number | null
+  readonly fib786: number | null
+  readonly w3Ext1618: number | null
+  readonly w3Ext2618: number | null
+  readonly w5ClusterLow: number | null
+  readonly w5ClusterHigh: number | null
+}
+
+export interface Wave3RsiRuleCheck {
+  readonly status: 'PASS' | 'FAIL_SUSPECTED_WAVE_C' | 'INSUFFICIENT_PIVOTS'
+  readonly w1PeakRsi: number | null
+  readonly w3PeakRsi: number | null
+}
+
+export interface RsiDivergenceSignal {
+  readonly type: 'REGULAR_BEARISH' | 'REGULAR_BULLISH' | 'HIDDEN_BULLISH' | 'HIDDEN_BEARISH' | 'NONE'
+  readonly detail: string
+}
+
+export type WaveConfluenceSetup =
+  | 'SETUP_A_W3_IMPULSE'
+  | 'W3_MOMENTUM_RIDE'
+  | 'W4_TO_W5_CONTINUATION'
+  | 'SETUP_B_W5_REVERSAL'
+  | 'INVALID_COUNT_OR_CHOP'
+
+export interface WaveConfluenceV2 {
+  readonly timeframe: string
+  readonly currentPrice: number
+  readonly currentRsi14: number
+  readonly wavePhase:
+    | 'WAVE_1'
+    | 'WAVE_2'
+    | 'WAVE_3'
+    | 'WAVE_4'
+    | 'WAVE_5'
+    | 'ABC_CORRECTION'
+    | 'CONSOLIDATION'
+  readonly fibs: WaveFibMap
+  readonly wave2OriginViolated: boolean
+  readonly wave2RsiInvalidated: boolean
+  readonly wave4OverlapViolated: boolean
+  readonly wave3RsiRule: Wave3RsiRuleCheck
+  readonly rsiDivergence: RsiDivergenceSignal
+  readonly rsiCenterlineState:
+    | 'BULL_RESET_40_50'
+    | 'BEAR_RESET_50_60'
+    | 'OVERBOUGHT_GT70'
+    | 'OVERSOLD_LT30'
+    | 'NEUTRAL'
+  readonly confluenceSetup: WaveConfluenceSetup
+  readonly recentSwingsWithRsi: readonly SwingPointWithRsi[]
+}
+
+export interface ArmCGuardrailFlags {
+  readonly w3RsiFail15m: boolean
+  readonly htf60mDirection: WaveFibMap['impulseDirection']
+  readonly rsi15mOverboughtGt70: boolean
+  readonly rsi15mOversoldLt30: boolean
+  readonly dualTfOverlap: boolean
+  readonly inCorrectivePhase15mOr5m: boolean
+}
+
+export interface CompactWaveTelemetryBundle {
+  readonly tf15m: Omit<WaveConfluenceV2, 'recentSwingsWithRsi'> & {
+    readonly recentSwingsWithRsi: readonly SwingPointWithRsi[]
+  }
+  readonly tf5m: Omit<WaveConfluenceV2, 'recentSwingsWithRsi'>
+  readonly tf1h: Pick<
+    WaveConfluenceV2,
+    'timeframe' | 'wavePhase' | 'currentRsi14' | 'rsiDivergence' | 'confluenceSetup'
+  > & {
+    readonly impulseDirection: WaveFibMap['impulseDirection']
+    readonly fib382: number | null
+    readonly fib618: number | null
+  }
+  readonly armCGuardrails: ArmCGuardrailFlags
+}
+
+export interface Wave2CandidatePayload {
+  readonly direction: 'BULLISH' | 'BEARISH'
+  readonly w0: number
+  readonly w1: number
+  readonly w2: number
+  readonly retracePct: number
+  readonly rsi5: number
+  readonly volSurge12x: boolean
+  readonly inGoldenZone: boolean
+  readonly sessionWindow: 'MORNING' | 'AFTERNOON'
 }
 
 export interface WaveContext {
@@ -84,6 +190,7 @@ export type TechnicalAnalysis = {
   ema?: Record<string, number>
   swings?: SwingPoint[] | undefined
   waveContext?: WaveContext | undefined
+  waveConfluence?: WaveConfluenceV2 | undefined
   openingRange?: OpeningRange | undefined
   gtiScore?: GTIScore
   vwapZScore?: number

@@ -548,12 +548,14 @@ describe('Phase 3: Isolated Stock F&O Options MAS & Pre-Routing', () => {
     expect(nseResult.instrument).toBe('OPTIONS')
     expect(calledToolsByAgent.get('StockOptionStructureAgent')).toEqual([
       'inspectStockOptionSwingsAndVwap',
+      'inspectStockOptionWaveConfluence',
       'inspectStockOptionMicrostructure',
       'inspectStockOptionSessionHorizon',
     ])
     expect(calledToolsByAgent.get('StockOptionChainAgent')).toEqual([
       'inspectStockOptionChainLiquidity',
       'simulateStockOptionLotRiskAndPayoff',
+      'evaluateStockOptionWaveSuitability',
       'inspectPhysicalSettlementAndExpiry',
     ])
     expect(calledToolsByAgent.get('StockOptionBenchmarkAgent')).toEqual([
@@ -563,6 +565,7 @@ describe('Phase 3: Isolated Stock F&O Options MAS & Pre-Routing', () => {
     expect(calledToolsByAgent.get('StockOptionAdversarialCriticAgent')).toEqual([
       'queryStockOptionRegimeFailures',
       'verifyStockOptionSlippageAndSettlement',
+      'auditStockOptionWaveGuardrails',
     ])
     expect(calledToolsByAgent.get('StockOptionDialecticCouncilAgent')).toEqual(['auditStockOptionSpecialistAlignment'])
     expect(calledToolsByAgent.get('StockOptionConsensusJudgeAgent')).toEqual(['verifyFinalStockOptionTradePlan'])

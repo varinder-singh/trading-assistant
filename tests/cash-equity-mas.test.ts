@@ -109,8 +109,8 @@ describe('Phase 2: Market-Agnostic Cash Equity MAS (NSE & US Alpaca)', () => {
   it('enforces disjoint non-empty exclusive tool grants via assertDisjointToolGrants', () => {
     expect(() => assertDisjointToolGrants(CASH_EQUITY_TOOL_GRANTS)).not.toThrow()
     const allTools = Object.values(CASH_EQUITY_TOOL_GRANTS).flat()
-    expect(allTools).toHaveLength(10)
-    expect(new Set(allTools).size).toBe(10)
+    expect(allTools).toHaveLength(12)
+    expect(new Set(allTools).size).toBe(12)
   })
 
   it('executes full NSE Cash Equity graph with exclusive tools, 1-shot math repair, and zero options leakage', async () => {
@@ -258,11 +258,16 @@ describe('Phase 2: Market-Agnostic Cash Equity MAS (NSE & US Alpaca)', () => {
 
     expect(captured.structure?.toolNames).toEqual([
       'inspectEquitySwingsAndVwap',
+      'inspectEquityWaveConfluence',
       'inspectEquityMicrostructure',
       'inspectEquitySessionHorizon',
     ])
     expect(captured.benchmark?.toolNames).toEqual(['inspectBenchmarkRelativeStrength', 'inspectMarketVolatilityRegime'])
-    expect(captured.critic?.toolNames).toEqual(['queryEquityRegimeFailures', 'verifyEquityRegulatoryRules'])
+    expect(captured.critic?.toolNames).toEqual([
+      'queryEquityRegimeFailures',
+      'verifyEquityRegulatoryRules',
+      'auditEquityWaveGuardrails',
+    ])
     expect(captured.council?.toolNames).toEqual(['auditEquitySpecialistAlignment'])
     expect(captured.judge?.toolNames).toEqual(['verifyFinalEquityTradePlan'])
 

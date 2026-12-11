@@ -1,4 +1,4 @@
-import type { Candle, SwingPoint } from '../types/analysis.js'
+import type { Candle, SwingPoint, SwingPointWithRsi } from '../types/analysis.js'
 
 /**
  * Identifies local swing highs and lows using a basic fractal approach.
@@ -30,4 +30,46 @@ export function calculateSwings(candles: Candle[], lookback: number = 2): SwingP
     if (isLow) return [{ type: 'LOW', price: current.low, time: current.time }]
     return []
   })
+}
+
+/**
+ * Fractal swing detector that attaches the 14-period Wilder RSI at each swing candle
+ * and truncates to the most recent `maxSwings` pivots for divergence and Wave 3 checks.
+ */
+export function calculateSwingsWithRsi(
+  candles: readonly Candle[],
+  rsiSeries: readonly number[],
+  lookback: number = 2,
+  maxSwings: number = 10
+): SwingPointWithRsi[] {
+  if (candles.length < lookback * 2 + 1) return []
+
+  const swings: SwingPointWithRsi[] = []
+  for (let i = lookback; i < candles.length - lookback; i++) {
+    const current = candles[i]
+    if (!current) continue
+
+    let isHigh = true
+    let isLow = true
+    for (let j = 1; j <= lookback; j++) {
+      const prev = candles[i - j]
+      const next = candles[i + j]
+      if (!prev || !next) {
+        isHigh = false
+        isLow = false
+        break
+      }
+      if (!(prev.high < current.high && next.high <= current.high)) isHigh = false
+      if (!(prev.low > current.low && next.low >= current.low)) isLow = false
+    }
+
+    const rsi14 = Number((rsiSeries[i] ?? 50).toFixed(2))
+    if (isHigh) {
+      swings.push({ type: 'HIGH', price: current.high, time: current.time, rsi14 })
+    } else if (isLow) {
+      swings.push({ type: 'LOW', price: current.low, time: current.time, rsi14 })
+    }
+  }
+
+  return swings.slice(-maxSwings)
 }

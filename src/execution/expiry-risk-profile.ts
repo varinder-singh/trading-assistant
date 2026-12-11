@@ -97,6 +97,29 @@ export function isRetractGuardTriggered(
   return dropTriggered || lostGainTriggered
 }
 
+/**
+ * Hard cap on stock-option premium loss (18%) to stop monthly-DTE tail losses while preserving 16m impulse velocity.
+ */
+export const STOCK_OPTION_MAX_PREMIUM_RISK_PCT = 0.18
+
+/**
+ * Resolves the effective max premium risk fraction per asset class, capping Stock Options
+ * at 18% instead of inheriting FAR_DTE's 50% index stop-loss allowance.
+ */
+export function getAssetMaxPremiumRiskPct(
+  assetClass: 'EQUITY' | 'STOCK_OPTION' | 'INDEX_OPTION' | string | undefined,
+  profile: ExpiryRiskProfile,
+  agentType: string = 'SCALPER'
+): number {
+  if (assetClass === 'STOCK_OPTION') {
+    const envVal = process.env.STOCK_OPTION_RISK_PCT
+    const configured = envVal !== undefined ? Number(envVal) : STOCK_OPTION_MAX_PREMIUM_RISK_PCT
+    const safePct = Number.isFinite(configured) && configured > 0 ? configured : STOCK_OPTION_MAX_PREMIUM_RISK_PCT
+    return Math.min(safePct, profile.maxPremiumRiskPct)
+  }
+  return agentType === 'SCALPER' ? Math.min(0.2, profile.maxPremiumRiskPct) : profile.maxPremiumRiskPct
+}
+
 /** Lowest premium stop allowed for a long option, bounding worst-case loss per trade. */
 export function getPremiumStopFloor(entryPrice: number, profile: ExpiryRiskProfile): number {
   return entryPrice * (1 - profile.maxPremiumRiskPct)
@@ -131,6 +154,7 @@ export const EQUITY_PROFIT_RATCHET_TIERS: readonly PeakRatchetTier[] = [
   { minPeakGainPct: 0.012, lockPeakGainRatio: 0.55 }, // +1.2%+ peak gain -> lock 55% of peak gain
   { minPeakGainPct: 0.008, lockPeakGainRatio: 0.40 }, // +0.8%+ peak gain -> lock 40% of peak gain
   { minPeakGainPct: 0.005, lockPeakGainRatio: 0.20 }, // +0.5%+ peak gain -> lock 20% of peak gain (locks early green buffer)
+  { minPeakGainPct: 0.0035, lockPeakGainRatio: 0.10 }, // +0.35%+ peak gain -> lock 10% early breakeven+ against round-trips
 ]
 
 /**

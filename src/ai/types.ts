@@ -1,6 +1,6 @@
 import type { KiteOptionsAnalysis } from '../analysis/kite-options.js'
 import type { VixData } from '../data/vix.js'
-import type { GTIScore, TechnicalAnalysis } from '../types/analysis.js'
+import type { CompactWaveTelemetryBundle, GTIScore, TechnicalAnalysis } from '../types/analysis.js'
 import type { MarketMode } from '../types/mode.js'
 import type { DailyContext } from '../types/technical-analysis.js'
 
@@ -95,6 +95,7 @@ export type MarketContext = {
   mode: MarketMode
   time: string
   gtiScore?: GTIScore
+  waveBundle?: CompactWaveTelemetryBundle | undefined
 }
 export type AIDecision = 'BUY' | 'SELL' | 'NO_TRADE' | 'HOLD'
 export type AIMarketActivitySetup = 'TRUE_BREAKOUT' | 'INSTITUTIONAL_TRAP' | 'TREND_CONTINUATION' | 'NONE'

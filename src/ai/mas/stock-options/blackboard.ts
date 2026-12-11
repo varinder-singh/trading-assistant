@@ -4,12 +4,14 @@ import { MarketRegistry } from '../../../markets/registry.js'
 import type { IMarketSession, MarketId } from '../../../markets/types.js'
 import { PeerCredenceRegistry } from '../core/contracts.js'
 import { downsampleNumbers, toTimeframeSlice } from '../core/mediator.js'
+import { evaluateArmCOption1Blocks, extractWaveBundleFromInput } from '../core/wave-guardrails.js'
 import {
   auditEntryStructureProximity,
   isTrappedAboveSupport,
   isTrappedUnderResistance,
 } from '../core/structure-entry-audit.js'
 import type { AgentMessage, CitedIndicatorMap, ConflictMatrix } from '../core/types.js'
+import type { Wave2CandidatePayload } from '../../../types/analysis.js'
 import {
   DEFAULT_STOCK_OPTIONS_POLICY,
   type StockOptionAction,
@@ -195,30 +197,45 @@ export class StockOptionsBlackboardScoper {
 
     const metrics = this.extractDirectionalMetrics(input, market.id)
     const directional = this.evaluateDirectionalBlocks(metrics)
-    const allowCall = directional.callBlocks.length === 0
-    const allowPut = directional.putBlocks.length === 0
+    const waveBundle = extractWaveBundleFromInput(input)
+    const triggerMode = input.triggerMode === 'WAVE2_PULLBACK' ? 'WAVE2_PULLBACK' : 'BREAKOUT'
+    const sessionTime = typeof input.time === 'string' ? input.time : market.formatLocalTime()
+    const armC = waveBundle
+      ? evaluateArmCOption1Blocks(waveBundle, {
+          triggerMode,
+          sessionTime,
+          allowMorningWave2Counter60Advisory: false,
+        })
+      : null
+
+    const callBlocks = [...directional.callBlocks, ...(armC?.blockLongReasons ?? [])]
+    const putBlocks = [...directional.putBlocks, ...(armC?.blockShortReasons ?? [])]
+    const allowCall = callBlocks.length === 0
+    const allowPut = putBlocks.length === 0
     const allowedActions: readonly StockOptionAction[] = Object.freeze([
       ...(allowCall ? (['BUY_CE'] as const) : []),
       ...(allowPut ? (['BUY_PE'] as const) : []),
       'NONE' as const,
     ])
 
-    const cautionNotes =
-      vixCurrent >= volConfig.elevatedThreshold
-        ? Object.freeze([`${volConfig.name} (${vixCurrent.toFixed(2)}) is elevated; tighten option stop sizing`])
-        : Object.freeze([])
+    const cautionNotes = Object.freeze([
+      ...(vixCurrent >= volConfig.elevatedThreshold
+        ? [`${volConfig.name} (${vixCurrent.toFixed(2)}) is elevated; tighten option stop sizing`]
+        : []),
+      ...(armC?.advisoryNotes ?? []),
+    ])
 
     return Object.freeze({
       isBlocked: allowedActions.length === 1 && allowedActions[0] === 'NONE',
-      blockReasons: Object.freeze([...directional.callBlocks, ...directional.putBlocks]),
+      blockReasons: Object.freeze([...callBlocks, ...putBlocks]),
       allowedActions,
       callGate: Object.freeze({
         permitted: allowCall,
-        reason: allowCall ? null : directional.callBlocks.join('; '),
+        reason: allowCall ? null : callBlocks.join('; '),
       }),
       putGate: Object.freeze({
         permitted: allowPut,
-        reason: allowPut ? null : directional.putBlocks.join('; '),
+        reason: allowPut ? null : putBlocks.join('; '),
       }),
       cautionNotes,
     })
@@ -231,6 +248,17 @@ export class StockOptionsBlackboardScoper {
     const dailyContext = this.buildDailyContext(input.dailyContext)
     const microstructure = this.buildMicrostructure(input, tf15m.price, tf15m.vwap)
     const liveTrigger = this.buildLiveTrigger(input.liveContext, tf15m.price)
+    const waveBundle = extractWaveBundleFromInput(input) ?? undefined
+    const triggerMode: 'BREAKOUT' | 'WAVE2_PULLBACK' | undefined =
+      input.triggerMode === 'WAVE2_PULLBACK'
+        ? 'WAVE2_PULLBACK'
+        : input.triggerMode === 'BREAKOUT'
+          ? 'BREAKOUT'
+          : undefined
+    const wave2Context =
+      input.wave2Context && typeof input.wave2Context === 'object'
+        ? (input.wave2Context as Wave2CandidatePayload)
+        : undefined
 
     return Object.freeze({
       symbol: String(input.symbol || 'UNKNOWN'),
@@ -244,6 +272,9 @@ export class StockOptionsBlackboardScoper {
       tf5m: toTimeframeSlice(asRecord(input.tf5m || input.tf15m), '5m'),
       dailyContext,
       microstructure,
+      ...(waveBundle ? { waveBundle } : {}),
+      ...(triggerMode ? { triggerMode } : {}),
+      ...(wave2Context ? { wave2Context } : {}),
       ...(liveTrigger ? { liveTrigger } : {}),
       omittedContextManifest: Object.freeze([
         'raw_ohlcv_candles_stripped (use timeframe indicators)',

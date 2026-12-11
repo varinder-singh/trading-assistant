@@ -1,6 +1,6 @@
 import type { AIMarketActivitySetup, AISentimentResponse, AISuccessResponse, TradingAgentType } from '../../types.js'
 import type { MarketId } from '../../../markets/types.js'
-import type { SwingPoint } from '../../../types/analysis.js'
+import type { CompactWaveTelemetryBundle, SwingPoint, Wave2CandidatePayload } from '../../../types/analysis.js'
 import type {
   AgentMessage,
   AgentTraceSpan,
@@ -75,11 +75,16 @@ export const DEFAULT_CASH_EQUITY_POLICY: CashEquityPolicyConfig = Object.freeze(
 export const CASH_EQUITY_TOOL_GRANTS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   EquityStructureAgent: Object.freeze([
     'inspectEquitySwingsAndVwap',
+    'inspectEquityWaveConfluence',
     'inspectEquityMicrostructure',
     'inspectEquitySessionHorizon',
   ]),
   EquityBenchmarkAgent: Object.freeze(['inspectBenchmarkRelativeStrength', 'inspectMarketVolatilityRegime']),
-  EquityAdversarialCriticAgent: Object.freeze(['queryEquityRegimeFailures', 'verifyEquityRegulatoryRules']),
+  EquityAdversarialCriticAgent: Object.freeze([
+    'queryEquityRegimeFailures',
+    'auditEquityWaveGuardrails',
+    'verifyEquityRegulatoryRules',
+  ]),
   EquityDialecticCouncilAgent: Object.freeze(['auditEquitySpecialistAlignment']),
   EquityConsensusJudgeAgent: Object.freeze(['verifyFinalEquityTradePlan']),
   EquityPositionGuardianAgent: Object.freeze(['inspectOpenEquityPositionMetrics']),
@@ -114,6 +119,9 @@ export interface EquityStructureSlice {
     readonly isCompression: boolean
   } | null
   readonly microstructure: EquityMicrostructureSnapshot
+  readonly waveBundle?: CompactWaveTelemetryBundle | undefined
+  readonly triggerMode?: 'BREAKOUT' | 'WAVE2_PULLBACK' | undefined
+  readonly wave2Context?: Wave2CandidatePayload | undefined
   readonly liveTrigger?:
     | {
         readonly reason: string
@@ -231,6 +239,9 @@ export interface CashEquityBlackboard {
   readonly structureSlice: EquityStructureSlice
   readonly benchmarkSlice: EquityBenchmarkSlice
   readonly rawSwingPoints15m: readonly SwingPoint[]
+  readonly waveBundle?: CompactWaveTelemetryBundle | undefined
+  readonly triggerMode?: 'BREAKOUT' | 'WAVE2_PULLBACK' | undefined
+  readonly wave2Context?: Wave2CandidatePayload | undefined
   readonly memoryContextTagged: TaggedValue<string>
   lifecycleState: TaskLifecycleState
   activeAgent: TradingAgentType

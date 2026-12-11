@@ -1,4 +1,4 @@
-import type { Candle, TechnicalAnalysis } from '../types/analysis.js'
+import type { Candle, CompactWaveTelemetryBundle, TechnicalAnalysis } from '../types/analysis.js'
 import { detectTrend } from '../indicators/trend.js'
 import { calculateVWAP, calculateVWAPZScore } from '../indicators/vwap.js'
 import { calculateRSI } from '../indicators/rsi.js'
@@ -7,7 +7,7 @@ import { calculateATR } from '../indicators/atr.js'
 import { calculateEMA, calculateEMASlope } from '../indicators/ema.js'
 import { calculateORB } from '../indicators/orb.js'
 import { calculateSwings } from '../indicators/swings.js'
-import { detectWaveStructure } from '../indicators/waves.js'
+import { compressWaveBundle, detectWaveConfluenceV2, detectWaveStructure } from '../indicators/waves.js'
 import type { DailyContext } from '../types/technical-analysis.js'
 import { calculateVolumeProfile } from '../indicators/volume-profile.js'
 import { calculateADX } from '../indicators/adx.js'
@@ -88,6 +88,10 @@ export function analyzeTechnical(
 
   const swings = calculateSwings(candles, 2)
   const waveContext = detectWaveStructure(swings, last)
+  const waveConfluence =
+    candles.length >= 5
+      ? detectWaveConfluenceV2({ timeframe, candles, currentPrice: last, lookback: 2 })
+      : undefined
   const openingRange = calculateORB(candles) ?? undefined
 
   return {
@@ -102,6 +106,7 @@ export function analyzeTechnical(
     ema,
     swings,
     waveContext,
+    ...(waveConfluence ? { waveConfluence } : {}),
     openingRange,
     vwapZScore,
     emaSlope,
@@ -121,10 +126,21 @@ export function analyzeMultiTimeframe(
   const tf15m = analyzeTechnical(candles15m, '15m', [9, 21])
   const tf5m = analyzeTechnical(candles5m, '5m', [9, 21])
 
+  const w15 = tf15m.waveConfluence
+  const w5 =
+    tf5m.waveConfluence ??
+    (w15 ? detectWaveConfluenceV2({ timeframe: '5m', candles: candles5m, currentPrice: tf15m.price }) : undefined)
+  const w1h =
+    tf1h.waveConfluence ??
+    (w15 ? detectWaveConfluenceV2({ timeframe: '1h', candles: candles1h, currentPrice: tf15m.price }) : undefined)
+  const waveBundle: CompactWaveTelemetryBundle | undefined =
+    w15 && w5 && w1h ? compressWaveBundle({ tf15m: w15, tf5m: w5, tf1h: w1h }) : undefined
+
   return {
     tf1h,
     tf30m,
     tf15m,
     tf5m,
+    ...(waveBundle ? { waveBundle } : {}),
   }
 }

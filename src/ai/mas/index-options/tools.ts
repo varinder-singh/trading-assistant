@@ -1,5 +1,7 @@
 import type { AIOptionAction, AISuccessResponse, LLMToolDefinition, TradingAgentType } from '../../types.js'
+import type { CompactWaveTelemetryBundle } from '../../../types/analysis.js'
 import { evaluateSessionHorizon } from '../core/mediator.js'
+import { computeGuardianWaveTrailGuidance } from '../core/wave-guardrails.js'
 import {
   DEFAULT_INDEX_OPTIONS_POLICY,
   type IndexOptionsBlackboard,
@@ -230,11 +232,23 @@ export class IndexOptionsToolRegistry {
               suggestion: 'Pass a numeric limit between 1 and 10.',
             }
           }
+          const waveBundle = blackboard.waveBundle ?? blackboard.structureSlice.waveBundle ?? null
           return {
+            advisoryOnly: true,
             wavePhase: blackboard.structureSlice.tf15m.wavePhase,
             wave5Target: blackboard.structureSlice.tf15m.wave5Target,
             fibZones: blackboard.structureSlice.tf15m.fibZones,
             recentSwings: blackboard.rawSwingPoints15m.slice(-Math.min(10, Math.round(limit))),
+            ...(waveBundle
+              ? {
+                  waveBundle: {
+                    tf15m: waveBundle.tf15m,
+                    tf60m: waveBundle.tf1h,
+                    tf5m: waveBundle.tf5m,
+                    armCGuardrails: waveBundle.armCGuardrails,
+                  },
+                }
+              : {}),
           }
         },
       },
@@ -716,6 +730,18 @@ export class IndexOptionsToolRegistry {
                 ? candidateSl >= currentIndexSl
                 : candidateSl <= currentIndexSl
 
+          const indexEntry = Number(
+            params.openPosition.indexEntry || params.openPosition.spotEntry || params.marketData.spotEntry || 0
+          )
+          const unrealizedSpotMovePct =
+            indexEntry > 0 && spotPrice > 0
+              ? Math.max(0, (isCe ? spotPrice - indexEntry : indexEntry - spotPrice) / indexEntry)
+              : gainPct > 0
+                ? Math.min(0.01, (gainPct / 100) * 0.05)
+                : 0
+          const waveBundle = (params.marketData.waveBundle as CompactWaveTelemetryBundle | undefined) ?? null
+          const waveTrailGuidance = computeGuardianWaveTrailGuidance(waveBundle, unrealizedSpotMovePct)
+
           return {
             symbol: symbolStr,
             optionType: isCe ? 'CE' : 'PE',
@@ -729,6 +755,7 @@ export class IndexOptionsToolRegistry {
             currentIndexStopLoss: currentIndexSl || null,
             candidateSlMonotonic: isMonotonicRatchet,
             priorChecksCount: params.history.length,
+            waveTrailGuidance,
           }
         },
       },

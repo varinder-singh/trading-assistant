@@ -22,6 +22,7 @@ import {
   buildAgentCapabilityGrant,
 } from '../core/contracts.js'
 import { ToolCallMediator, invokeProviderWithTools } from '../core/mediator.js'
+import { extractWaveBundleFromInput } from '../core/wave-guardrails.js'
 import { buildTraceSpan } from '../core/telemetry.js'
 import type { AgentMessage, AgentTraceSpan, DeliberationCouncilSynthesis, DeliberationSpeech } from '../core/types.js'
 import type { IndexOptionsVerifier } from './blackboard.js'
@@ -1339,6 +1340,7 @@ export class IndexPositionGuardianAgent {
     const opt = (marketData?.optionsAnalysisZerodha as JsonRecord | undefined) ?? {}
     const liveTrigger = (marketData?.liveTrigger as JsonRecord | undefined) ?? {}
     const ticks = Array.isArray(liveTrigger.downsampledTicks) ? liveTrigger.downsampledTicks.slice(-10) : undefined
+    const waveBundle = marketData ? extractWaveBundleFromInput(marketData) : null
 
     return {
       price: marketData?.price ?? tf15m.price,
@@ -1352,6 +1354,7 @@ export class IndexPositionGuardianAgent {
       pcr: opt.pcr,
       atmNetFlow: opt.atmNetFlow,
       downsampledTicks: ticks,
+      ...(waveBundle ? { waveBundle } : {}),
     }
   }
 
@@ -1372,6 +1375,7 @@ Manage the open ${agentType} index option position using:
 1. Clean-Slate Counterfactual Check: "WOULD_ENTER_FRESH", "HOLD_ONLY", or "THESIS_BROKEN" (-> EXIT immediately).
 2. Monotonic Ratcheting: \`UPDATE_SL\` may ONLY tighten the index stop-loss toward profit (higher for BUY_CE, lower for BUY_PE), never widen it.
 3. Incubation Period Guard: Do NOT tighten stop-loss above initial entry risk guard during the first 5 minutes unless T1 has already triggered.
+4. Wave-Phase Trailing (\`waveTrailGuidance\`): ride clean \`WAVE_1\`/\`WAVE_3\` impulses with \`trailingStyle: "LOOSE"\` toward 161.8%, switch to \`"TIGHT"\` on \`ABC_CORRECTION\`/\`WAVE_4\` bounces once >= +0.30% index move is reached, and \`"EXTREME"\` on \`WAVE_5\` divergence.
 Respond with valid RFC 8259 JSON only matching IndexPositionGuardianReport:
 {
   "decision": "HOLD" | "EXIT" | "UPDATE_SL",

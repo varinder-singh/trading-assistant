@@ -1,5 +1,7 @@
 import { EventEmitter } from 'node:events'
+import type { Candle, Wave2CandidatePayload } from '../types/analysis.js'
 import { isClosingBellFilterActive, isOpeningBellFilterActive } from '../utils/market-hours.js'
+import { Wave2PullbackScanner, type Wave2PullbackMatch } from './wave2-pullback-scanner.js'
 
 export interface StockScanState {
   token: number
@@ -39,6 +41,8 @@ export interface CandidateAlert {
   timestamp: number
   expiresAt: number
   isFnoListed: boolean
+  triggerMode?: 'BREAKOUT' | 'WAVE2_PULLBACK'
+  wave2Context?: Wave2CandidatePayload
 }
 
 export class BoundedPriorityQueue {
@@ -129,6 +133,7 @@ export class KiteScanner extends EventEmitter {
   private minPrice = 50 // Ignore penny stocks under ₹50
   private minMinuteTurnover: number
   private minRollingTurnover: number
+  private readonly wave2Scanner = new Wave2PullbackScanner()
 
   constructor(
     capacity = 10,
@@ -194,6 +199,7 @@ export class KiteScanner extends EventEmitter {
     this.updateDepth(state, tick)
     this.updateVolumeIfPresent(state, tick.volume_traded)
     this.evaluateTriggers(state)
+    this.evaluateWave2PullbackTrigger(state, tick, price)
   }
 
   public getScreenerSnapshot(limit = 20): {
@@ -218,6 +224,15 @@ export class KiteScanner extends EventEmitter {
     this.symbolToToken.clear()
     this.priorityQueue.clear()
     this.symbolCooldowns.clear()
+    this.wave2Scanner.resetDailyState()
+  }
+
+  public seedWave2Candles(symbol: string, candles: readonly Candle[]): void {
+    this.wave2Scanner.seed5mCandles(symbol, candles)
+  }
+
+  public resetWave2DailyState(): void {
+    this.wave2Scanner.resetDailyState()
   }
 
   private createInitialStockState(token: number, symbol: string, isFnoListed: boolean): StockScanState {
@@ -387,6 +402,51 @@ export class KiteScanner extends EventEmitter {
 
     state.lastSurgeAt = now
     this.symbolCooldowns.set(state.symbol, now)
+    this.emit('candidate_surfaced', alert)
+  }
+
+  private evaluateWave2PullbackTrigger(state: StockScanState, tick: any, price: number): void {
+    if (!state.isFnoListed) return
+    if (process.env.ENABLE_WAVE2_PULLBACK_SCANNER === 'false') return
+    if (isOpeningBellFilterActive() || isClosingBellFilterActive()) return
+
+    const match = this.wave2Scanner.ingestTick({
+      symbol: state.symbol,
+      price,
+      cumulativeVolume: typeof tick?.volume_traded === 'number' ? tick.volume_traded : undefined,
+      tickVolumeDelta: typeof tick?.last_traded_quantity === 'number' ? tick.last_traded_quantity : undefined,
+      timestamp: tick?.exchange_timestamp ?? tick?.timestamp,
+      volumeSurgeRatio: state.volumeSurgeRatio,
+    })
+    if (!match) return
+    this.triggerWave2CandidateAlert(state, match)
+  }
+
+  private triggerWave2CandidateAlert(state: StockScanState, match: Wave2PullbackMatch): void {
+    const now = Date.now()
+    const baseScore = this.calculatePriorityScore(state, match.payload.direction)
+    const alert: CandidateAlert = {
+      id: `wave2_${state.symbol}_${now}`,
+      token: state.token,
+      symbol: state.symbol,
+      price: state.lastPrice,
+      dayHigh: state.high,
+      dayLow: state.low,
+      direction: match.payload.direction,
+      atp: state.atp,
+      volumeSurgeRatio: state.volumeSurgeRatio,
+      changePct: state.changePct,
+      obi: state.obi,
+      priorityScore: parseFloat((baseScore + match.priorityBoost).toFixed(2)),
+      timestamp: now,
+      expiresAt: now + 45000,
+      isFnoListed: state.isFnoListed,
+      triggerMode: 'WAVE2_PULLBACK',
+      wave2Context: match.payload,
+    }
+
+    const pushed = this.priorityQueue.push(alert)
+    if (!pushed) return
     this.emit('candidate_surfaced', alert)
   }
 

@@ -5,7 +5,13 @@ import type {
   AISuccessResponse,
   TradingAgentType,
 } from '../../types.js'
-import type { GTIScore, OpeningRange, SwingPoint, VolumeProfile } from '../../../types/analysis.js'
+import type {
+  CompactWaveTelemetryBundle,
+  GTIScore,
+  OpeningRange,
+  SwingPoint,
+  VolumeProfile,
+} from '../../../types/analysis.js'
 import type {
   AgentMessage,
   AgentTraceSpan,
@@ -126,6 +132,7 @@ export interface IndexStructureSlice {
     readonly volumeProfile?: Omit<VolumeProfile, 'nodes'> | undefined
   } | null
   readonly reversalScore: { readonly bullish: number; readonly bearish: number }
+  readonly waveBundle?: CompactWaveTelemetryBundle | undefined
   readonly liveTrigger?:
     | {
         readonly reason: string
@@ -283,6 +290,7 @@ export interface IndexOptionsBlackboard {
   readonly macroSlice: IndexMacroSlice
   readonly rawSwingPoints15m: readonly SwingPoint[]
   readonly rawOptionRows: readonly IndexOptionStrikeRow[]
+  readonly waveBundle?: CompactWaveTelemetryBundle | undefined
   readonly memoryContextTagged: TaggedValue<string>
   lifecycleState: TaskLifecycleState
   activeAgent: TradingAgentType

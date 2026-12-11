@@ -188,6 +188,7 @@ export class IndexOptionsMASOrchestrator {
       macroSlice,
       rawSwingPoints15m: rawSwings,
       rawOptionRows: compactRows,
+      ...(structureSlice.waveBundle ? { waveBundle: structureSlice.waveBundle } : {}),
       memoryContextTagged,
       lifecycleState: 'succeeded',
       activeAgent: agentType,

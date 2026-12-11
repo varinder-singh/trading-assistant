@@ -10,9 +10,10 @@ import { LLMService } from '../ai/llm.js'
 import type { AISuccessResponse } from '../ai/types.js'
 import type { EquityAgentDecision } from '../ai/equity-agent.js'
 import { computeBidAskSpreadPct } from '../ai/mas/stock-options/blackboard.js'
+import { STOCK_OPTION_MAX_PREMIUM_RISK_PCT } from '../execution/expiry-risk-profile.js'
 import { resolveAssetRiskBudget } from '../execution/risk-budget.js'
 import type { MarketId } from '../markets/types.js'
-import type { Candle } from '../types/analysis.js'
+import type { Candle, Wave2CandidatePayload } from '../types/analysis.js'
 import type { EquityAnalysisPipelineResult, UserEquityPreferences } from './equity-analysis.js'
 
 export interface StockOptionsCandleSet {
@@ -64,6 +65,8 @@ export interface StockOptionsMarketCandidateInput {
     | undefined
   readonly isInFnoBan?: boolean | undefined
   readonly mode?: 'intraday' | 'swing' | undefined
+  readonly triggerMode?: 'BREAKOUT' | 'WAVE2_PULLBACK' | undefined
+  readonly wave2Context?: Wave2CandidatePayload | undefined
   readonly userId?: string | undefined
   readonly userPreferences?: UserEquityPreferences | undefined
 }
@@ -248,11 +251,16 @@ export class StockOptionsAnalysisService {
         input.optionChain?.maxOptionRiskPerTrade !== undefined
           ? input.optionChain.maxOptionRiskPerTrade
           : stockOptionBudget.maxRiskPerTrade,
-      optionStopLossPct: input.optionChain?.optionStopLossPct ?? Number(process.env.STOCK_OPTION_RISK_PCT || 0.2),
+      optionStopLossPct:
+        input.optionChain?.optionStopLossPct ??
+        Number(process.env.STOCK_OPTION_RISK_PCT || STOCK_OPTION_MAX_PREMIUM_RISK_PCT),
       tf1h: mtf.tf1h,
       tf30m: mtf.tf30m,
       tf15m: mtf.tf15m,
       tf5m: mtf.tf5m,
+      ...(mtf.waveBundle ? { waveBundle: mtf.waveBundle } : {}),
+      ...(input.triggerMode ? { triggerMode: input.triggerMode } : {}),
+      ...(input.wave2Context ? { wave2Context: input.wave2Context } : {}),
       dailyContext,
       vix,
       microstructure: {
@@ -353,7 +361,11 @@ export class StockOptionsAnalysisService {
     kc: KiteConnectInstance,
     symbol: string,
     userPreferences?: UserEquityPreferences,
-    preloadedOptionChain?: StockOptionsChainSnapshotInput
+    preloadedOptionChain?: StockOptionsChainSnapshotInput,
+    triggerMeta?: {
+      triggerMode?: 'BREAKOUT' | 'WAVE2_PULLBACK' | undefined
+      wave2Context?: Wave2CandidatePayload | undefined
+    }
   ): Promise<EquityAnalysisPipelineResult> {
     const s = symbol.toUpperCase().trim()
     const scanState = globalKiteScanner.getStockState(s)
@@ -391,6 +403,8 @@ export class StockOptionsAnalysisService {
             dayLow: scanState.low,
           }
         : undefined,
+      triggerMode: triggerMeta?.triggerMode,
+      wave2Context: triggerMeta?.wave2Context,
       userPreferences,
     })
 
