@@ -13,6 +13,7 @@ import * as m016 from './migrations/016_add_profile_position_pool_settings.js'
 import * as m017 from './migrations/017_add_us_market_and_alpaca_to_profiles.js'
 import * as m018 from './migrations/018_add_capital_and_risk_allocation_to_profiles.js'
 import * as m019 from './migrations/019_create_forensic_backtest_tables.js'
+import * as m020 from './migrations/020_add_max_daily_loss_to_profiles.js'
 
 export const staticMigrationProvider: MigrationProvider = {
   async getMigrations(): Promise<Record<string, Migration>> {
@@ -30,6 +31,7 @@ export const staticMigrationProvider: MigrationProvider = {
       '017_add_us_market_and_alpaca_to_profiles': m017,
       '018_add_capital_and_risk_allocation_to_profiles': m018,
       '019_create_forensic_backtest_tables': m019,
+      '020_add_max_daily_loss_to_profiles': m020,
     }
   },
 }
