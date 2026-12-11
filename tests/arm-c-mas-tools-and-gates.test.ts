@@ -3,7 +3,7 @@ import { CASH_EQUITY_TOOL_GRANTS } from '../src/ai/mas/cash-equity/types.js'
 import { CashEquityBlackboardScoper } from '../src/ai/mas/cash-equity/blackboard.js'
 import { INDEX_OPTIONS_TOOL_GRANTS } from '../src/ai/mas/index-options/types.js'
 import { IndexOptionsBlackboardScoper } from '../src/ai/mas/index-options/blackboard.js'
-import { IndexOptionsToolRegistry } from '../src/ai/mas/index-options/tools.js'
+import { IndexOptionsMathValidator, IndexOptionsToolRegistry } from '../src/ai/mas/index-options/tools.js'
 import { STOCK_OPTIONS_TOOL_GRANTS, type StockOptionsBlackboard } from '../src/ai/mas/stock-options/types.js'
 import { StockOptionsBlackboardScoper } from '../src/ai/mas/stock-options/blackboard.js'
 import { StockOptionsToolRegistry } from '../src/ai/mas/stock-options/tools.js'
@@ -424,5 +424,56 @@ describe('Phase 2 & 3: Arm C MAS Guardrails, Exclusive Tools, Guardian Trailing 
     })
     expect(gates.longGate.permitted).toBe(true)
     expect(gates.cautionNotes.some((n) => n.includes('Morning Wave 2 Long'))).toBe(true)
+  })
+
+  it('unlocks Index BUY_CE in SCALPER session during WAVE_1 / live structural breakout even when VWAP Z-Score > 2.0', () => {
+    const scoper = new IndexOptionsBlackboardScoper()
+    const validator = new IndexOptionsMathValidator()
+
+    const input = {
+      symbol: 'NIFTY',
+      time: '12:50:00',
+      tf15m: {
+        timeframe: '15m',
+        price: 25835,
+        vwap: 25695,
+        vwapZScore: 2.35,
+        rsi: 58,
+        support: 25650,
+        resistance: 25800,
+        atr14: 35,
+        waveContext: { currentPhase: 'WAVE_1' },
+      },
+      tf5m: { timeframe: '5m', price: 25835, vwap: 25800, rsi: 62 },
+      vix: { current: 14.0 },
+    }
+
+    const gates = scoper.computePreFlightGates(input, 'SCALPER')
+    expect(gates.scalperAllowedActions).not.toContain('BUY_CE')
+    expect(gates.allowedActions).toContain('BUY_CE')
+    expect(gates.blockReasons).toHaveLength(0)
+
+    const validation = validator.validateCandidatePlan(
+      {
+        decision: 'BUY',
+        setup: 'TREND_CONTINUATION',
+        macroTrend: 'BULLISH',
+        instrument: 'OPTIONS',
+        optionAction: 'BUY_CE',
+        strike: 25850,
+        reason: 'Wave 1 breakout continuation above resistance.',
+        confidence: 82,
+        entry: 25835,
+        stopLoss: 25785,
+        targets: [25920, 25980],
+        riskRewardRatio: 1.7,
+      },
+      25835,
+      'SCALPER',
+      'intraday',
+      gates
+    )
+    expect(validation.valid).toBe(true)
+    expect(validation.errors).toHaveLength(0)
   })
 })

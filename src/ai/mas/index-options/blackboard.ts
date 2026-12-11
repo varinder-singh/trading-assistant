@@ -155,14 +155,24 @@ export class IndexOptionsBlackboardScoper {
 
     const tf15m = asRecord(input.tf15m)
     const waveContext = asRecord(tf15m.waveContext)
-    const isWave3 = waveContext.currentPhase === 'WAVE_3'
+    const waveConfluence = asRecord(tf15m.waveConfluence)
+    const wavePhase = String(waveContext.currentPhase ?? '')
+    const v2Phase = String(waveConfluence.wavePhase ?? '')
+    const isImpulseWave =
+      wavePhase === 'WAVE_1' || wavePhase === 'WAVE_3' || v2Phase === 'WAVE_1' || v2Phase === 'WAVE_3'
+    const spotPrice = Number(tf15m.price ?? 0)
+    const resistance = Number(tf15m.resistance ?? 0)
+    const support = Number(tf15m.support ?? 0)
+    const isStructuralBreakout =
+      (resistance > 0 && spotPrice > resistance) || (support > 0 && spotPrice > 0 && spotPrice < support)
     const isBreakoutTrigger = this.isDirectionalBreakoutTrigger(input)
+    const isBreakoutOrImpulse = isImpulseWave || isBreakoutTrigger || isStructuralBreakout
     const effectiveActions =
-      activeAgent === 'TREND' || isWave3 || isBreakoutTrigger ? trendAllowedActions : scalperAllowedActions
+      activeAgent === 'TREND' || isBreakoutOrImpulse ? trendAllowedActions : scalperAllowedActions
 
     return Object.freeze({
       isBlocked: effectiveActions.length === 1 && effectiveActions[0] === 'NONE',
-      blockReasons: this.buildBlockReasons(metrics, perm, isBreakoutTrigger ? 'BREAKOUT' : 'STANDARD'),
+      blockReasons: this.buildBlockReasons(metrics, perm, isBreakoutOrImpulse ? 'BREAKOUT' : 'STANDARD'),
       allowedActions: effectiveActions,
       scalperAllowedActions,
       trendAllowedActions,

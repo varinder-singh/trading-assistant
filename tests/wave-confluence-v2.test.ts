@@ -161,4 +161,26 @@ describe('Phase 1: V2 Wave + Fibonacci + Wilder RSI Confluence Engine', () => {
     expect(bundle.armCGuardrails.dualTfOverlap).toBe(true)
     expect(bundle.armCGuardrails.inCorrectivePhase15mOr5m).toBe(true)
   })
+
+  it('does not force ABC_CORRECTION from historical Wave 4 overlap once live price breaks out above Wave 3 high', () => {
+    // W0=100 -> W1=110 -> W2=104 -> W3=116 -> W4=108 (overlaps W1=110!) -> live breakout to 118 (> W3=116)
+    const closes = [
+      104, 104, 104, 104, 104, 104, 104, 104,
+      102, 100, 103, 106, // w0=100
+      108, 110, 108.5, 107, // w1=110
+      105, 104, 106, 109, // w2=104
+      113, 116, 113, 110, // w3=116
+      108, 109, 112, 117, 124, // w4=108 overlapped w1=110, then strong breakout > w3=116 with fresh RSI surge
+    ]
+    const candles = buildCandlesFromCloses(closes)
+    const res = detectWaveConfluenceV2({
+      timeframe: '15m',
+      candles,
+      currentPrice: candles[candles.length - 1]!.close,
+    })
+    expect(res.fibs.impulseDirection).toBe('BULLISH')
+    expect(res.wave4OverlapViolated).toBe(true)
+    expect(res.wavePhase).not.toBe('ABC_CORRECTION')
+    expect(res.wavePhase).toBe('WAVE_3')
+  })
 })

@@ -371,9 +371,10 @@ export function detectWaveConfluenceV2(params: {
         }
       : { status: 'INSUFFICIENT_PIVOTS', w1PeakRsi: w1.rsi14, w3PeakRsi: null }
 
+  const liveBreakoutPastW3 = w3 !== null && (isBull ? currentPrice > w3.price : currentPrice < w3.price)
   const adverseDivType = isBull ? 'REGULAR_BEARISH' : 'REGULAR_BULLISH'
   let wavePhase: WaveConfluenceV2['wavePhase'] = 'CONSOLIDATION'
-  if (wave2OriginViolated || wave4OverlapViolated) {
+  if (wave2OriginViolated || (wave4OverlapViolated && !liveBreakoutPastW3)) {
     wavePhase = 'ABC_CORRECTION'
   } else if (
     w3 &&

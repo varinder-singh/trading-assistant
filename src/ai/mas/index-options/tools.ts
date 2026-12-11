@@ -188,9 +188,11 @@ export class IndexOptionsMathValidator {
     const allowedForSetup =
       decision.setup === 'INSTITUTIONAL_TRAP'
         ? preFlightGates.trapAllowedActions
-        : agentType === 'TREND' || decision.setup === 'TRUE_BREAKOUT'
-          ? preFlightGates.trendAllowedActions
-          : preFlightGates.scalperAllowedActions
+        : decision.setup === 'TREND_CONTINUATION'
+          ? preFlightGates.allowedActions
+          : agentType === 'TREND' || decision.setup === 'TRUE_BREAKOUT'
+            ? preFlightGates.trendAllowedActions
+            : preFlightGates.scalperAllowedActions
 
     if (!allowedForSetup.includes(decision.optionAction)) {
       return [
