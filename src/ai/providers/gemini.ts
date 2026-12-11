@@ -11,18 +11,48 @@ import type {
   LLMToolOptions,
 } from '../types.js'
 
-const VALID_THINKING_LEVELS: readonly LLMThinkingLevel[] = ['minimal', 'low', 'medium', 'high']
+type GeminiThinkingLevel = Exclude<LLMThinkingLevel, 'off'>
 
-const SDK_THINKING_LEVEL: Record<LLMThinkingLevel, ThinkingLevel> = {
+const VALID_THINKING_LEVELS: readonly GeminiThinkingLevel[] = ['minimal', 'low', 'medium', 'high']
+
+const SDK_THINKING_LEVEL: Record<GeminiThinkingLevel, ThinkingLevel> = {
   minimal: ThinkingLevel.MINIMAL,
   low: ThinkingLevel.LOW,
   medium: ThinkingLevel.MEDIUM,
   high: ThinkingLevel.HIGH,
 }
 
-function parseThinkingLevel(raw: string | undefined): LLMThinkingLevel | undefined {
+const GEMINI_25_THINKING_BUDGETS: Record<string, number> = {
+  off: 0,
+  none: 0,
+  minimal: 0,
+  low: 512,
+  medium: 1024,
+  high: 2048,
+}
+
+function parseThinkingLevel(raw: string | undefined): GeminiThinkingLevel | undefined {
   const normalized = raw?.trim().toLowerCase()
   return VALID_THINKING_LEVELS.find((level) => level === normalized)
+}
+
+function parseGemini25ThinkingBudget(raw: string | undefined): number {
+  const normalized = raw?.trim().toLowerCase()
+  if (!normalized) return 0
+  if (normalized in GEMINI_25_THINKING_BUDGETS) {
+    return GEMINI_25_THINKING_BUDGETS[normalized]!
+  }
+  const numeric = Number(normalized)
+  if (Number.isInteger(numeric) && (numeric === -1 || (numeric >= 0 && numeric <= 24576))) {
+    return numeric
+  }
+  return 0
+}
+
+function formatThinkingTag(thinkingLevel?: GeminiThinkingLevel, thinkingBudget?: number): string {
+  if (thinkingLevel) return ` (thinking=${thinkingLevel})`
+  if (thinkingBudget !== undefined) return ` (thinkingBudget=${thinkingBudget})`
+  return ''
 }
 
 function estimateTokens(text: string): number {
@@ -34,7 +64,11 @@ export class GeminiProvider implements LLMProvider {
 
   constructor(private genAI: GoogleGenAI | null = null) {}
 
-  private resolveModelConfig(options?: LLMOptions): { modelName: string; thinkingLevel?: LLMThinkingLevel } {
+  private resolveModelConfig(options?: LLMOptions): {
+    modelName: string
+    thinkingLevel?: GeminiThinkingLevel
+    thinkingBudget?: number
+  } {
     const explicitModel = options?.model?.trim()
     const envFast = process.env.AI_MODEL_FAST?.trim()
     const envJudge = process.env.AI_MODEL_JUDGE?.trim()
@@ -46,17 +80,23 @@ export class GeminiProvider implements LLMProvider {
         ? envJudge || envFast || envFallback || 'gemini-2.5-flash-lite'
         : envFast || envFallback || 'gemini-2.5-flash-lite'
 
-    if (!modelName.startsWith('gemini-3')) {
-      return { modelName }
+    const rawSetting =
+      options?.thinkingLevel || (options?.tier === 'judge' ? process.env.AI_THINKING_JUDGE : process.env.AI_THINKING_FAST)
+
+    if (modelName.startsWith('gemini-3')) {
+      const normalized = (rawSetting || (options?.tier === 'judge' ? 'low' : 'minimal')).trim().toLowerCase()
+      if (normalized === 'off' || normalized === 'none') {
+        return { modelName }
+      }
+      const thinkingLevel = parseThinkingLevel(normalized)
+      return thinkingLevel ? { modelName, thinkingLevel } : { modelName }
     }
 
-    const rawLevel =
-      options?.thinkingLevel ||
-      (options?.tier === 'judge' ? process.env.AI_THINKING_JUDGE : process.env.AI_THINKING_FAST) ||
-      (options?.tier === 'judge' ? 'low' : 'minimal')
+    if (modelName.startsWith('gemini-2.5')) {
+      return { modelName, thinkingBudget: parseGemini25ThinkingBudget(rawSetting) }
+    }
 
-    const thinkingLevel = parseThinkingLevel(rawLevel)
-    return thinkingLevel ? { modelName, thinkingLevel } : { modelName }
+    return { modelName }
   }
 
   private ensureClient(): GoogleGenAI {
@@ -65,7 +105,8 @@ export class GeminiProvider implements LLMProvider {
       if (!apiKey) {
         throw new Error('GEMINI_API_KEY environment variable is required')
       }
-      this.genAI = new GoogleGenAI({ apiKey })
+      const apiVersion = process.env.GOOGLE_GENAI_API_VERSION?.trim() || 'v1beta'
+      this.genAI = new GoogleGenAI({ apiKey, apiVersion })
     }
     return this.genAI
   }
@@ -94,17 +135,23 @@ export class GeminiProvider implements LLMProvider {
   private buildConfig(params: {
     systemInstruction?: string
     temperature: number
-    thinkingLevel?: LLMThinkingLevel
+    thinkingLevel?: GeminiThinkingLevel
+    thinkingBudget?: number
     jsonMode: boolean
     tools?: LLMToolDefinition[]
   }): GenerateContentConfig {
-    const { systemInstruction, temperature, thinkingLevel, jsonMode, tools } = params
+    const { systemInstruction, temperature, thinkingLevel, thinkingBudget, jsonMode, tools } = params
+    const thinkingConfig = thinkingLevel
+      ? { thinkingLevel: SDK_THINKING_LEVEL[thinkingLevel] }
+      : thinkingBudget !== undefined
+        ? { thinkingBudget }
+        : undefined
     return {
       ...(systemInstruction ? { systemInstruction } : {}),
       safetySettings: this.buildSafetySettings(),
       temperature,
       ...(jsonMode ? { responseMimeType: 'application/json' } : {}),
-      ...(thinkingLevel ? { thinkingConfig: { thinkingLevel: SDK_THINKING_LEVEL[thinkingLevel] } } : {}),
+      ...(thinkingConfig ? { thinkingConfig } : {}),
       ...(tools && tools.length > 0
         ? { tools: [{ functionDeclarations: tools.map((t) => this.buildFunctionDeclaration(t)) }] }
         : {}),
@@ -120,7 +167,7 @@ export class GeminiProvider implements LLMProvider {
 
   public async chat(messages: LLMMessage[], options?: LLMOptions): Promise<string> {
     const client = this.ensureClient()
-    const { modelName, thinkingLevel } = this.resolveModelConfig(options)
+    const { modelName, thinkingLevel, thinkingBudget } = this.resolveModelConfig(options)
     const systemMessage = messages.find((m) => m.role === 'system')
     const userMessages = messages.filter((m) => m.role !== 'system')
     const lastMessage = userMessages[userMessages.length - 1]
@@ -129,7 +176,7 @@ export class GeminiProvider implements LLMProvider {
     }
 
     console.log(
-      `[Gemini] Starting chat with model: ${modelName}${thinkingLevel ? ` (thinking=${thinkingLevel})` : ''} (System Instruction: ${systemMessage?.content.length || 0} chars)`
+      `[Gemini] Starting chat with model: ${modelName}${formatThinkingTag(thinkingLevel, thinkingBudget)} (System Instruction: ${systemMessage?.content.length || 0} chars)`
     )
 
     try {
@@ -140,6 +187,7 @@ export class GeminiProvider implements LLMProvider {
           ...(systemMessage ? { systemInstruction: systemMessage.content } : {}),
           temperature: options?.temperature ?? 0.7,
           ...(thinkingLevel ? { thinkingLevel } : {}),
+          ...(thinkingBudget !== undefined ? { thinkingBudget } : {}),
           jsonMode: true,
         }),
       })
@@ -219,7 +267,7 @@ export class GeminiProvider implements LLMProvider {
     tools: LLMToolDefinition[],
     options?: LLMToolOptions
   ): Promise<LLMChatWithToolsResult> {
-    const { modelName, thinkingLevel } = this.resolveModelConfig(options)
+    const { modelName, thinkingLevel, thinkingBudget } = this.resolveModelConfig(options)
     if (tools.length === 0) {
       const text = await this.chat(messages, options)
       const inputTokens = messages.reduce((sum, m) => sum + estimateTokens(m.content), 0)
@@ -243,7 +291,7 @@ export class GeminiProvider implements LLMProvider {
     }
 
     console.log(
-      `[Gemini] Starting tool-chat with model: ${modelName}${thinkingLevel ? ` (thinking=${thinkingLevel})` : ''} (tools=${tools.length})`
+      `[Gemini] Starting tool-chat with model: ${modelName}${formatThinkingTag(thinkingLevel, thinkingBudget)} (tools=${tools.length})`
     )
 
     const chatSession = client.chats.create({
@@ -253,6 +301,7 @@ export class GeminiProvider implements LLMProvider {
         ...(systemMessage ? { systemInstruction: systemMessage.content } : {}),
         temperature: options?.temperature ?? 0.2,
         ...(thinkingLevel ? { thinkingLevel } : {}),
+        ...(thinkingBudget !== undefined ? { thinkingBudget } : {}),
         jsonMode: false,
         tools,
       }),

@@ -5,7 +5,7 @@ import type { MarketMode } from '../types/mode.js'
 import type { DailyContext } from '../types/technical-analysis.js'
 
 export type LLMTier = 'fast' | 'judge'
-export type LLMThinkingLevel = 'minimal' | 'low' | 'medium' | 'high'
+export type LLMThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high'
 
 export interface LLMMessage {
   role: 'system' | 'user' | 'assistant'

@@ -213,7 +213,7 @@ describe('GeminiProvider two-tier routing and Gemini 3 thinkingConfig', () => {
     expect(result.model).toBe('gemini-3.8-flash')
   })
 
-  it('omits thinkingConfig for non-Gemini-3 models such as gemini-2.5-flash-lite', async () => {
+  it('maps Gemini 2.5 models to thinkingBudget=0 when thinking is off/minimal/unset', async () => {
     process.env.AI_MODEL_FAST = 'gemini-2.5-flash-lite'
     process.env.AI_THINKING_FAST = 'minimal'
 
@@ -227,6 +227,61 @@ describe('GeminiProvider two-tier routing and Gemini 3 thinkingConfig', () => {
     const text = await provider.chat(BASE_MESSAGES, { tier: 'fast' })
 
     expect(JSON.parse(text)).toEqual({ ok: true })
+    const config = create.mock.calls[0]?.[0]?.config
+    expect(config.thinkingConfig).toEqual({ thinkingBudget: 0 })
+    expect(config.thinkingConfig).not.toHaveProperty('thinkingLevel')
+  })
+
+  it("maps Gemini 2.5 judge tier with AI_THINKING_JUDGE='low' to thinkingBudget=512", async () => {
+    process.env.AI_MODEL_JUDGE = 'gemini-2.5-flash-lite'
+    process.env.AI_THINKING_JUDGE = 'low'
+
+    const create = vi.fn().mockReturnValue({
+      sendMessage: vi.fn().mockResolvedValue({
+        functionCalls: undefined,
+        text: '{"decision":"NO_TRADE"}',
+      }),
+    })
+
+    const provider = new GeminiProvider({ chats: { create } } as any)
+    await provider.chatWithTools(BASE_MESSAGES, [ZERO_ARG_TOOL], { tier: 'judge' })
+
+    const config = create.mock.calls[0]?.[0]?.config
+    expect(config.thinkingConfig).toEqual({ thinkingBudget: 512 })
+    expect(config.thinkingConfig).not.toHaveProperty('thinkingLevel')
+  })
+
+  it("omits thinkingConfig for Gemini 3 when AI_THINKING_JUDGE='off'", async () => {
+    process.env.AI_MODEL_JUDGE = 'gemini-3.8-flash'
+    process.env.AI_THINKING_JUDGE = 'off'
+
+    const create = vi.fn().mockReturnValue({
+      sendMessage: vi.fn().mockResolvedValue({
+        functionCalls: undefined,
+        text: '{"decision":"BUY"}',
+      }),
+    })
+
+    const provider = new GeminiProvider({ chats: { create } } as any)
+    await provider.chatWithTools(BASE_MESSAGES, [ZERO_ARG_TOOL], { tier: 'judge' })
+
+    const config = create.mock.calls[0]?.[0]?.config
+    expect(config).not.toHaveProperty('thinkingConfig')
+  })
+
+  it('omits thinkingConfig for non-2.5/non-3 models such as gemini-2.0-flash', async () => {
+    process.env.AI_MODEL_FAST = 'gemini-2.0-flash'
+    process.env.AI_THINKING_FAST = 'low'
+
+    const create = vi.fn().mockReturnValue({
+      sendMessage: vi.fn().mockResolvedValue({
+        text: '{"ok":true}',
+      }),
+    })
+
+    const provider = new GeminiProvider({ chats: { create } } as any)
+    await provider.chat(BASE_MESSAGES, { tier: 'fast' })
+
     const config = create.mock.calls[0]?.[0]?.config
     expect(config).not.toHaveProperty('thinkingConfig')
   })
